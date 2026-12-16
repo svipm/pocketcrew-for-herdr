@@ -27,7 +27,9 @@ This project uses XcodeGen to keep the project definition readable. On a Mac wit
     xcodegen generate
     open PocketCrew.xcodeproj
 
-The deployment target is iOS 17. The app currently has no third-party dependencies. An XcodeGen-generated project is intentionally ignored; generate it locally or in the macOS CI workflow.
+The deployment target is iOS 27. The app uses native SwiftUI Liquid Glass controls and has no third-party dependencies. An XcodeGen-generated project is intentionally ignored; generate it locally or in CI.
+
+GitHub Actions uses the `xcode-27` runner with Xcode 27.2 and the iOS 27.2 SDK. The workflow runs unit tests and archives the app for physical iOS devices. Its `PocketCrew-iOS27-unsigned-IPA` artifact contains an unsigned IPA, which must be signed with an Apple certificate and provisioning profile before installing it on an iPhone. This is still a preview app; packaging does not enable live Herdr connections.
 
 ## Privacy direction
 

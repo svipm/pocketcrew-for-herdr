@@ -99,7 +99,7 @@ struct SessionDetailView: View {
             .foregroundStyle(PocketPalette.muted)
         }
         .padding(15)
-        .background(.white)
+        .background(.ultraThinMaterial)
         .overlay(alignment: .bottom) { Rectangle().fill(PocketPalette.line).frame(height: 1) }
     }
 
@@ -132,7 +132,7 @@ struct SessionDetailView: View {
         .padding(.horizontal, 12)
         .padding(.top, 10)
         .padding(.bottom, 8)
-        .background(.white)
+        .background(.ultraThinMaterial)
         .overlay(alignment: .top) { Rectangle().fill(PocketPalette.line).frame(height: 1) }
     }
 
@@ -174,8 +174,7 @@ private struct TimelineBubble: View {
                         .foregroundStyle(PocketPalette.muted)
                 }
                 .padding(13)
-                .background(.white, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 17, style: .continuous).stroke(PocketPalette.line, lineWidth: 1))
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
                 Spacer(minLength: 28)
             }
         case .user:

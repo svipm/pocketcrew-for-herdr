@@ -128,8 +128,8 @@ struct InboxView: View {
             Spacer(minLength: 2)
         }
         .padding(13)
-        .background(.white.opacity(0.78), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(PocketPalette.line, lineWidth: 1))
+        .padding(1)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private var attentionSummary: some View {
@@ -153,8 +153,7 @@ struct InboxView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)
-            .background(.white, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(PocketPalette.line, lineWidth: 1))
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
@@ -172,8 +171,7 @@ struct InboxView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)
-            .background(.white, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(PocketPalette.line, lineWidth: 1))
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
     }
 
@@ -187,8 +185,8 @@ struct InboxView: View {
                             .foregroundStyle(filter == option ? .white : PocketPalette.muted)
                             .padding(.horizontal, 15)
                             .padding(.vertical, 10)
-                            .background(filter == option ? PocketPalette.ink : .white, in: Capsule())
-                            .overlay(Capsule().stroke(filter == option ? .clear : PocketPalette.line, lineWidth: 1))
+                            .background(filter == option ? PocketPalette.ink : .clear, in: Capsule())
+                            .glassEffect(filter == option ? .regular.tint(PocketPalette.accent) : .regular, in: Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -261,8 +259,7 @@ private struct SessionCard: View {
             }
         }
         .padding(15)
-        .background(.white, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(PocketPalette.line, lineWidth: 1))
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 }
 
