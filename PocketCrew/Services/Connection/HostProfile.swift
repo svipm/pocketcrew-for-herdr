@@ -1,5 +1,40 @@
 import Foundation
 
+enum HerdrIntegrationMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case herdrCLI
+    case herdrCore
+
+    var id: String { rawValue }
+
+    var localizedTitle: String {
+        switch self {
+        case .herdrCLI: return "Herdr CLI（推荐）"
+        case .herdrCore: return "Herdr Core（hc connect）"
+        }
+    }
+
+    var defaultCommand: String {
+        switch self {
+        case .herdrCLI: return "herdr"
+        case .herdrCore: return "hc connect"
+        }
+    }
+}
+
+enum RemoteShellKind: String, Codable, CaseIterable, Identifiable, Sendable {
+    case posix
+    case powerShell
+
+    var id: String { rawValue }
+
+    var localizedTitle: String {
+        switch self {
+        case .posix: return "macOS / Linux（POSIX）"
+        case .powerShell: return "Windows PowerShell"
+        }
+    }
+}
+
 enum RemoteScreenMode: String, Codable, CaseIterable, Identifiable, Sendable {
     case disabled
     case sshTunnelNoVNC
@@ -47,12 +82,32 @@ struct RemoteScreenConfiguration: Codable, Equatable, Sendable {
         case .sshTunnelNoVNC:
             return !remoteHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && remotePort > 0
         case .directURL:
-            guard let url = URL(string: directURLString.trimmingCharacters(in: .whitespacesAndNewlines)),
-                  let scheme = url.scheme?.lowercased() else {
-                return false
-            }
-            return scheme == "https" || scheme == "http"
+            return normalizedDirectURL != nil
         }
+    }
+
+    /// A validated HTTPS noVNC URL with automatic connection enabled.
+    var normalizedDirectURL: URL? {
+        guard mode == .directURL,
+              let rawURL = URL(string: directURLString.trimmingCharacters(in: .whitespacesAndNewlines)),
+              var components = URLComponents(url: rawURL, resolvingAgainstBaseURL: false),
+              components.scheme?.lowercased() == "https",
+              let host = components.host,
+              !host.isEmpty else {
+            return nil
+        }
+
+        var items = components.queryItems ?? []
+        if let index = items.firstIndex(where: { $0.name == "autoconnect" }) {
+            items[index].value = "1"
+        } else {
+            items.append(URLQueryItem(name: "autoconnect", value: "1"))
+        }
+        if !items.contains(where: { $0.name == "resize" }) {
+            items.append(URLQueryItem(name: "resize", value: "scale"))
+        }
+        components.queryItems = items
+        return components.url
     }
 
     var normalizedPath: String {
@@ -71,10 +126,7 @@ struct RemoteScreenConfiguration: Codable, Equatable, Sendable {
                 throw HostProfileError.invalidRemoteScreenFields
             }
         case .directURL:
-            guard let url = URL(string: directURLString.trimmingCharacters(in: .whitespacesAndNewlines)),
-                  let scheme = url.scheme?.lowercased(),
-                  (scheme == "https" || scheme == "http"),
-                  url.host != nil else {
+            guard normalizedDirectURL != nil else {
                 throw HostProfileError.invalidRemoteScreenFields
             }
         }
@@ -89,6 +141,8 @@ struct HostProfile: Identifiable, Codable, Equatable, Sendable {
     var username: String
     var credentialID: UUID
     var trustedHostKeyFingerprint: String?
+    var integrationMode: HerdrIntegrationMode
+    var remoteShell: RemoteShellKind
     var herdrCommand: String
     var remoteScreen: RemoteScreenConfiguration
 
@@ -100,7 +154,9 @@ struct HostProfile: Identifiable, Codable, Equatable, Sendable {
         username: String,
         credentialID: UUID = UUID(),
         trustedHostKeyFingerprint: String? = nil,
-        herdrCommand: String = "hc connect",
+        integrationMode: HerdrIntegrationMode = .herdrCLI,
+        remoteShell: RemoteShellKind = .posix,
+        herdrCommand: String? = nil,
         remoteScreen: RemoteScreenConfiguration = RemoteScreenConfiguration()
     ) {
         self.id = id
@@ -110,7 +166,9 @@ struct HostProfile: Identifiable, Codable, Equatable, Sendable {
         self.username = username
         self.credentialID = credentialID
         self.trustedHostKeyFingerprint = trustedHostKeyFingerprint
-        self.herdrCommand = herdrCommand
+        self.integrationMode = integrationMode
+        self.remoteShell = remoteShell
+        self.herdrCommand = herdrCommand ?? integrationMode.defaultCommand
         self.remoteScreen = remoteScreen
     }
 
@@ -122,6 +180,8 @@ struct HostProfile: Identifiable, Codable, Equatable, Sendable {
         case username
         case credentialID
         case trustedHostKeyFingerprint
+        case integrationMode
+        case remoteShell
         case herdrCommand
         case remoteScreen
     }
@@ -135,14 +195,18 @@ struct HostProfile: Identifiable, Codable, Equatable, Sendable {
         username = try container.decode(String.self, forKey: .username)
         credentialID = try container.decode(UUID.self, forKey: .credentialID)
         trustedHostKeyFingerprint = try container.decodeIfPresent(String.self, forKey: .trustedHostKeyFingerprint)
-        herdrCommand = try container.decodeIfPresent(String.self, forKey: .herdrCommand) ?? "hc connect"
+        // Existing profiles were created for `hc connect`; keep those on Core
+        // while newly created profiles default to the installed Herdr CLI.
+        integrationMode = try container.decodeIfPresent(HerdrIntegrationMode.self, forKey: .integrationMode) ?? .herdrCore
+        remoteShell = try container.decodeIfPresent(RemoteShellKind.self, forKey: .remoteShell) ?? .posix
+        herdrCommand = try container.decodeIfPresent(String.self, forKey: .herdrCommand) ?? integrationMode.defaultCommand
         remoteScreen = try container.decodeIfPresent(RemoteScreenConfiguration.self, forKey: .remoteScreen)
             ?? RemoteScreenConfiguration(mode: .disabled)
     }
 
     var effectiveHerdrCommand: String {
         let trimmed = herdrCommand.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "hc connect" : trimmed
+        return trimmed.isEmpty ? integrationMode.defaultCommand : trimmed
     }
 
     func validate() throws {

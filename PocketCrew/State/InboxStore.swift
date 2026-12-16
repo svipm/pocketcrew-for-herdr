@@ -4,7 +4,7 @@ import Foundation
 enum ConnectionState: Equatable {
     case preview
     case connecting(hostName: String)
-    case connected(hostName: String, coreName: String, coreVersion: String)
+    case connected(hostName: String, serverName: String, serverVersion: String)
     case failed(hostName: String, message: String)
 
     var isLive: Bool {
@@ -43,7 +43,7 @@ final class InboxStore: ObservableObject {
     let credentialStore: KeychainCredentialStore
 
     private let fallbackConnection: any AgentConnection
-    private var liveConnection: LiveHerdrConnection?
+    private var liveConnection: (any LiveAgentConnection)?
 
     init(
         connection: (any AgentConnection)? = nil,
@@ -56,7 +56,8 @@ final class InboxStore: ObservableObject {
     }
 
     var activeConnection: any AgentConnection {
-        liveConnection ?? fallbackConnection
+        if let liveConnection { return liveConnection }
+        return fallbackConnection
     }
 
     var connectionName: String {
@@ -104,16 +105,26 @@ final class InboxStore: ObservableObject {
 
         do {
             let credential = try await credentialStore.load(id: profile.credentialID)
-            let connection = try await LiveHerdrConnection.connect(
-                profile: profile,
-                credential: credential,
-                profileStore: profileStore
-            )
+            let connection: any LiveAgentConnection
+            switch profile.integrationMode {
+            case .herdrCLI:
+                connection = try await LiveHerdrCLIConnection.connect(
+                    profile: profile,
+                    credential: credential,
+                    profileStore: profileStore
+                )
+            case .herdrCore:
+                connection = try await LiveHerdrConnection.connect(
+                    profile: profile,
+                    credential: credential,
+                    profileStore: profileStore
+                )
+            }
             liveConnection = connection
             connectionState = .connected(
                 hostName: profile.name,
-                coreName: connection.hello.core.name,
-                coreVersion: connection.hello.version
+                serverName: connection.serverName,
+                serverVersion: connection.serverVersion
             )
             await loadSavedProfiles()
             await refreshSessions()
@@ -159,7 +170,7 @@ final class InboxStore: ObservableObject {
     }
 
     func refreshSessions() async {
-        guard let liveConnection else { return }
+        guard let liveConnection, !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
 
@@ -231,17 +242,22 @@ final class InboxStore: ObservableObject {
         do {
             let receipt = try await activeConnection.send(trimmed, to: targetSession, force: force)
             if activeConnection.isLive {
-                sessions[index].timeline.append(
-                    TimelineEntry(kind: .system, text: receipt.summary, date: .now)
-                )
-                if let reportedStatus = receipt.reportedStatus {
-                    sessions[index].rawStatusWord = reportedStatus
-                    sessions[index].status = AgentStatus.fromHerdr(
-                        programState: reportedStatus,
-                        terminalState: "live"
+                if let currentIndex = sessions.firstIndex(where: { $0.id == id }) {
+                    sessions[currentIndex].timeline.append(
+                        TimelineEntry(kind: .system, text: receipt.summary, date: .now)
                     )
+                    if let reportedStatus = receipt.reportedStatus {
+                        sessions[currentIndex].rawStatusWord = reportedStatus
+                        sessions[currentIndex].status = AgentStatus.fromHerdr(
+                            programState: reportedStatus,
+                            terminalState: "live"
+                        )
+                    }
                 }
                 notice = receipt.summary
+                if receipt.reportedStatus == nil {
+                    await refreshSessions()
+                }
             } else {
                 notice = receipt.summary
             }
@@ -256,6 +272,13 @@ final class InboxStore: ObservableObject {
                 return
             }
             notice = "发送消息失败：\(liveError.localizedDescription)"
+        } catch let cliError as LiveHerdrCLIConnectionError {
+            if case .agentBlocked = cliError,
+               let currentIndex = sessions.firstIndex(where: { $0.id == id }),
+               let pendingIndex = sessions[currentIndex].timeline.lastIndex(where: { $0.kind == .user && $0.text == trimmed }) {
+                sessions[currentIndex].timeline.remove(at: pendingIndex)
+            }
+            notice = "发送消息失败：\(cliError.localizedDescription)"
         } catch {
             notice = "发送消息失败：\(error.localizedDescription)"
         }
@@ -278,6 +301,10 @@ final class InboxStore: ObservableObject {
             notice = "请先添加并配置一台启用了远程屏幕的电脑。"
             return
         }
+        guard profile.remoteScreen.isEnabled else {
+            notice = "远程屏幕配置无效，请检查 HTTPS 地址或 SSH 转发端口。"
+            return
+        }
 
         let vncPassword = await loadVNCPassword(for: profile)
 
@@ -291,27 +318,16 @@ final class InboxStore: ObservableObject {
         }
 
         if profile.remoteScreen.mode == .directURL,
-           let rawURL = URL(string: profile.remoteScreen.directURLString.trimmingCharacters(in: .whitespacesAndNewlines)),
-           var components = URLComponents(url: rawURL, resolvingAgainstBaseURL: false) {
-            var items = components.queryItems ?? []
-            if !items.contains(where: { $0.name == "autoconnect" }) {
-                items.append(URLQueryItem(name: "autoconnect", value: "1"))
-            }
-            if !items.contains(where: { $0.name == "resize" }) {
-                items.append(URLQueryItem(name: "resize", value: "scale"))
-            }
-            components.queryItems = items
-            if let finalURL = components.url {
-                activeRemoteScreen = RemoteScreenSession(
-                    title: profile.name,
-                    subtitle: "Tailscale 直连 · \(rawURL.host ?? profile.hostname)",
-                    url: finalURL,
-                    vncPassword: vncPassword,
-                    isTunneled: false,
-                    forwarder: nil
-                )
-                return
-            }
+           let finalURL = profile.remoteScreen.normalizedDirectURL {
+            activeRemoteScreen = RemoteScreenSession(
+                title: profile.name,
+                subtitle: "Tailscale 直连 · \(finalURL.host ?? profile.hostname)",
+                url: finalURL,
+                vncPassword: vncPassword,
+                isTunneled: false,
+                forwarder: nil
+            )
+            return
         }
 
         notice = "SSH 隧道屏幕需要先连接到电脑。请在“添加/管理电脑”中点击连接。"

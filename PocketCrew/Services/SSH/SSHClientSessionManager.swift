@@ -22,7 +22,7 @@ enum SSHSessionError: Error, LocalizedError, Equatable {
         case .authenticationMethodUnsupported(let method):
             return "电脑的 SSH 服务未启用 \(method) 验证方式。"
         case .connectionTimedOut:
-            return "连接超时，请确认电脑在线且手机与电脑均已开启 Tailscale。"
+            return "连接超时，请确认电脑在线，并检查局域网或 Tailscale 上的 SSH 地址与端口。"
         case .channelCreationFailed:
             return "无法在 SSH 连接上打开通道。"
         case .execRequestRejected(let command):
@@ -30,7 +30,7 @@ enum SSHSessionError: Error, LocalizedError, Equatable {
         case .remoteCommandExited(let code, let stderr):
             let detail = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
             if detail.isEmpty {
-                return "远程命令异常退出（退出码 \(code)）。请检查电脑上的 Herdr Core 是否已安装并启动。"
+                return "远程命令异常退出（退出码 \(code)）。请检查电脑上的 Herdr 命令路径和服务状态。"
             }
             return "远程命令异常退出（退出码 \(code)）：\(detail)"
         case .disconnected:

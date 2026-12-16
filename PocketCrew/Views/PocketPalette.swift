@@ -18,6 +18,7 @@ extension AgentStatus {
         case .running: return PocketPalette.accent
         case .completed: return Color(red: 0.31, green: 0.48, blue: 0.38)
         case .idle: return PocketPalette.muted
+        case .unknown: return PocketPalette.muted.opacity(0.82)
         }
     }
 
@@ -27,6 +28,7 @@ extension AgentStatus {
         case .running: return "circle.dotted"
         case .completed: return "checkmark.circle.fill"
         case .idle: return "pause.circle"
+        case .unknown: return "questionmark.circle"
         }
     }
 }

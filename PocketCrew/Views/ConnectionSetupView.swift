@@ -16,7 +16,9 @@ struct ConnectionSetupView: View {
     @State private var host = ""
     @State private var port = "22"
     @State private var username = ""
-    @State private var herdrCommand = "hc connect"
+    @State private var integrationMode: HerdrIntegrationMode = .herdrCLI
+    @State private var remoteShell: RemoteShellKind = .posix
+    @State private var herdrCommand = "herdr"
     @State private var credentialMode: SSHCredentialEntryMode = .password
     @State private var password = ""
     @State private var privateKey = ""
@@ -37,10 +39,10 @@ struct ConnectionSetupView: View {
     var body: some View {
         Form {
             Section {
-                Label("Tailscale + SSH 直连", systemImage: "lock.shield")
+                Label("局域网 / Tailscale SSH 直连", systemImage: "lock.shield")
                     .font(.headline)
                     .foregroundStyle(PocketPalette.accent)
-                Text("通过 Tailscale 内网 SSH 直连你的电脑，无需账号或云端中转。首次连接会显示 SSH 主机指纹供你核对，并支持通过同一条 SSH 隧道打开远程电脑屏幕。")
+                Text("通过局域网或 Tailscale 内网 SSH 直连你的电脑，无需账号或云端中转。首次连接会显示 SSH 主机指纹供你核对，并支持通过同一条 SSH 隧道打开远程电脑屏幕。")
                     .font(.subheadline)
                     .foregroundStyle(PocketPalette.muted)
             }
@@ -57,7 +59,7 @@ struct ConnectionSetupView: View {
             Section("电脑与 SSH 信息") {
                 TextField("电脑名称（例如：工作电脑）", text: $name)
                     .textContentType(.name)
-                TextField("Tailscale IP 或 MagicDNS 主机名", text: $host)
+                TextField("电脑 IP 或主机名", text: $host)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
@@ -66,7 +68,40 @@ struct ConnectionSetupView: View {
                     .autocorrectionDisabled()
                 TextField("SSH 端口", text: $port)
                     .keyboardType(.numberPad)
-                TextField("Herdr 命令（默认 hc connect）", text: $herdrCommand)
+            }
+
+            Section("Herdr Agent 接入") {
+                Picker("接入方式", selection: $integrationMode) {
+                    ForEach(HerdrIntegrationMode.allCases) { mode in
+                        Text(mode.localizedTitle).tag(mode)
+                    }
+                }
+                .onChange(of: integrationMode) { _, newValue in
+                    herdrCommand = newValue.defaultCommand
+                }
+
+                if integrationMode == .herdrCLI {
+                    Picker("远端 Shell", selection: $remoteShell) {
+                        ForEach(RemoteShellKind.allCases) { shell in
+                            Text(shell.localizedTitle).tag(shell)
+                        }
+                    }
+                    Text("通过 SSH 调用 Herdr CLI，读取正在运行的 Agent 并发送消息。SSH 用户需要与 Herdr 服务运行账户相同。")
+                        .font(.caption)
+                        .foregroundStyle(PocketPalette.muted)
+                    Text("SSH 命令不会加载交互式 Shell 配置；如果找不到 herdr，请填写可执行文件的完整路径。")
+                        .font(.caption2)
+                        .foregroundStyle(PocketPalette.muted)
+                } else {
+                    Text("通过 hc connect 连接 Herdr Core 的终端 JSON-RPC 接口。")
+                        .font(.caption)
+                        .foregroundStyle(PocketPalette.muted)
+                }
+
+                TextField(
+                    integrationMode == .herdrCLI ? "Herdr CLI 路径（默认 herdr）" : "Herdr Core 命令（默认 hc connect）",
+                    text: $herdrCommand
+                )
                     .font(.callout.monospaced())
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -292,9 +327,9 @@ struct ConnectionSetupView: View {
                   let sPort = UInt16(screenRemotePort), sPort > 0 else { return false }
         case .directURL:
             guard let url = URL(string: screenDirectURL.trimmingCharacters(in: .whitespacesAndNewlines)),
-                  let scheme = url.scheme?.lowercased(),
-                  (scheme == "https" || scheme == "http"),
-                  url.host != nil else { return false }
+                  url.scheme?.lowercased() == "https",
+                  let host = url.host,
+                  !host.isEmpty else { return false }
         }
 
         switch credentialMode {
@@ -342,8 +377,10 @@ struct ConnectionSetupView: View {
                     port: numericPort,
                     username: username.trimmingCharacters(in: .whitespacesAndNewlines),
                     credentialID: credentialID,
+                    integrationMode: integrationMode,
+                    remoteShell: remoteShell,
                     herdrCommand: herdrCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        ? "hc connect"
+                        ? integrationMode.defaultCommand
                         : herdrCommand.trimmingCharacters(in: .whitespacesAndNewlines),
                     remoteScreen: screenConfig
                 )

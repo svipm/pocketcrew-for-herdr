@@ -9,87 +9,354 @@ enum RemoteKeyShortcut: String, CaseIterable, Identifiable {
     case ctrlC = "Ctrl+C"
     case windows = "Win"
     case enter = "Enter"
+    case arrowUp = "↑"
+    case arrowDown = "↓"
+    case arrowLeft = "←"
+    case arrowRight = "→"
 
     var id: String { rawValue }
+
+    var accessibilityLabel: String {
+        switch self {
+        case .escape: return "Escape"
+        case .tab: return "Tab"
+        case .ctrlC: return "Ctrl+C"
+        case .windows: return "Windows 键"
+        case .enter: return "Enter"
+        case .arrowUp: return "向上"
+        case .arrowDown: return "向下"
+        case .arrowLeft: return "向左"
+        case .arrowRight: return "向右"
+        }
+    }
+}
+
+private struct RemoteKeyStroke: Encodable {
+    let code: String
+    let down: Bool
+    let key: String
+    let keyCode: Int
+}
+
+private extension RemoteKeyShortcut {
+    var keyStrokes: [RemoteKeyStroke] {
+        switch self {
+        case .escape: return key("Escape", 27)
+        case .tab: return key("Tab", 9)
+        case .ctrlC:
+            return [
+                RemoteKeyStroke(code: "ControlLeft", down: true, key: "Control", keyCode: 17),
+                RemoteKeyStroke(code: "KeyC", down: true, key: "c", keyCode: 67),
+                RemoteKeyStroke(code: "KeyC", down: false, key: "c", keyCode: 67),
+                RemoteKeyStroke(code: "ControlLeft", down: false, key: "Control", keyCode: 17)
+            ]
+        // The Windows key is sent through noVNC's own modifier button because
+        // its iOS keyboard handler remaps the Super keysym to Alt.
+        case .windows: return []
+        case .enter: return key("Enter", 13)
+        case .arrowUp: return key("ArrowUp", 38)
+        case .arrowDown: return key("ArrowDown", 40)
+        case .arrowLeft: return key("ArrowLeft", 37)
+        case .arrowRight: return key("ArrowRight", 39)
+        }
+    }
+
+    private func key(_ code: String, _ keyCode: Int, _ key: String? = nil) -> [RemoteKeyStroke] {
+        [
+            RemoteKeyStroke(code: code, down: true, key: key ?? code, keyCode: keyCode),
+            RemoteKeyStroke(code: code, down: false, key: key ?? code, keyCode: keyCode)
+        ]
+    }
 }
 
 @MainActor
 final class RemoteDesktopController: ObservableObject {
     @Published var isLoading = true
     @Published var loadError: String?
+    @Published var needsWebPageInput = true
 
     fileprivate weak var webView: WKWebView?
+    private var zoomScale: CGFloat = 1
 
     func reload() {
         loadError = nil
         isLoading = true
+        zoomScale = 1
         webView?.reload()
     }
 
-    func toggleKeyboard() {
+    func handleTouch(_ event: RemoteTouchEvent) {
+        switch event {
+        case .click(let point):
+            evaluateInputCall("click(\(point.x),\(point.y))")
+        case .rightClick(let point):
+            evaluateInputCall("rightClick(\(point.x),\(point.y))")
+        case .scroll(let center, let delta):
+            if zoomScale > 1.01 {
+                evaluateInputCall("pan(\(delta.x),\(delta.y))")
+            } else {
+                evaluateInputCall("scroll(\(center.x),\(center.y),\(delta.x),\(delta.y))")
+            }
+        case .pinch(let center, let relativeScale):
+            let nextScale = min(max(zoomScale * relativeScale, 1), 5)
+            let appliedScale = nextScale / zoomScale
+            zoomScale = nextScale
+            evaluateInputCall("zoom(\(center.x),\(center.y),\(appliedScale))")
+        }
+    }
+
+    private func evaluateInputCall(_ call: String) {
+        let js = "window.__pocketCrewRemoteInput && window.__pocketCrewRemoteInput.\(call);"
+        webView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    fileprivate func installRemoteInputBridge() {
+        zoomScale = 1
         let js = """
         (function() {
-            var btn = document.getElementById('noVNC_keyboard_button');
-            if (btn) { btn.click(); return; }
-            var input = document.getElementById('noVNC_keyboardinput') || document.querySelector('canvas');
-            if (input) { input.focus(); }
+            var previous = window.__pocketCrewRemoteInputState;
+            var state = window.__pocketCrewRemoteInputState = {
+                scale: 1,
+                tx: 0,
+                ty: 0,
+                wheelX: previous ? previous.wheelX || 0 : 0,
+                wheelY: previous ? previous.wheelY || 0 : 0,
+                pointerMask: 0
+            };
+            var clamp = function(value, min, max) { return Math.min(Math.max(value, min), max); };
+            var viewport = function() {
+                return {
+                    width: document.documentElement.clientWidth || window.innerWidth,
+                    height: document.documentElement.clientHeight || window.innerHeight
+                };
+            };
+            var canvas = function() {
+                return document.getElementById('noVNC_canvas') || document.querySelector('#noVNC_screen canvas') || document.querySelector('canvas');
+            };
+            var updateCanvas = function() {
+                var target = canvas();
+                if (!target) return null;
+                target.style.transformOrigin = '0 0';
+                target.style.transform = 'translate(' + state.tx + 'px,' + state.ty + 'px) scale(' + state.scale + ')';
+                target.style.touchAction = 'none';
+                if (target.parentElement) target.parentElement.style.overflow = 'hidden';
+                return target;
+            };
+            var remotePoint = function(nx, ny) {
+                var target = canvas();
+                if (!target) return null;
+                var view = viewport();
+                var rect = target.getBoundingClientRect();
+                var px = nx * view.width;
+                var py = ny * view.height;
+                if (px < rect.left || px > rect.right || py < rect.top || py > rect.bottom || rect.width < 1 || rect.height < 1) return null;
+                var x = clamp(Math.round((px - rect.left) / rect.width * target.width), 0, Math.max(target.width - 1, 0));
+                var y = clamp(Math.round((py - rect.top) / rect.height * target.height), 0, Math.max(target.height - 1, 0));
+                // noVNC converts event coordinates back to framebuffer pixels
+                // using its own display scale. Undo our CSS-only zoom here so
+                // taps continue to target the same remote pixel.
+                return {
+                    target: target,
+                    x: x,
+                    y: y,
+                    clientX: rect.left + x * target.offsetWidth / Math.max(target.width, 1),
+                    clientY: rect.top + y * target.offsetHeight / Math.max(target.height, 1)
+                };
+            };
+            var sendPointer = function(point, mask) {
+                if (!point) return;
+                var target = point.target;
+                var oldMask = state.pointerMask || 0;
+                var remoteMask = mask === 0 ? oldMask : mask;
+                var button = (remoteMask & 1) ? 0 : ((remoteMask & 4) ? 2 : 1);
+                var type = mask === 0 ? (oldMask === 0 ? 'mousemove' : 'mouseup') : (oldMask === 0 ? 'mousedown' : 'mousemove');
+                state.pointerMask = mask;
+                var domButtons = ((mask & 1) ? 1 : 0) | ((mask & 4) ? 2 : 0) | ((mask & 2) ? 4 : 0);
+                target.dispatchEvent(new MouseEvent(type, {
+                    clientX: point.clientX, clientY: point.clientY, button: button,
+                    buttons: domButtons, bubbles: true, cancelable: true
+                }));
+            };
+            var click = function(nx, ny, mask) {
+                var point = remotePoint(nx, ny);
+                if (!point) return;
+                sendPointer(point, mask);
+                sendPointer(point, 0);
+            };
+            var sendWheel = function(point, mask) {
+                if (!point) return;
+                var deltaX = mask === 32 ? -50 : (mask === 64 ? 50 : 0);
+                var deltaY = mask === 8 ? -50 : (mask === 16 ? 50 : 0);
+                point.target.dispatchEvent(new WheelEvent('wheel', {
+                    clientX: point.clientX, clientY: point.clientY,
+                    deltaX: deltaX, deltaY: deltaY, bubbles: true, cancelable: true
+                }));
+            };
+            window.__pocketCrewRemoteInput = {
+                click: function(nx, ny) { click(nx, ny, 1); },
+                rightClick: function(nx, ny) { click(nx, ny, 4); },
+                scroll: function(nx, ny, dx, dy) {
+                    var point = remotePoint(nx, ny);
+                    if (!point) return;
+                    var view = viewport();
+                    // Match a touchscreen drag: the remote content follows the
+                    // finger, so wheel deltas use the opposite sign. noVNC
+                    // emits one VNC wheel step for each 50 CSS pixels.
+                    state.wheelX -= dx * view.width;
+                    state.wheelY -= dy * view.height;
+                    var horizontalSteps = Math.trunc(state.wheelX / 50);
+                    var verticalSteps = Math.trunc(state.wheelY / 50);
+                    state.wheelX -= horizontalSteps * 50;
+                    state.wheelY -= verticalSteps * 50;
+                    for (var x = 0; x < Math.abs(horizontalSteps); x++) {
+                        sendWheel(point, horizontalSteps > 0 ? 64 : 32);
+                    }
+                    for (var y = 0; y < Math.abs(verticalSteps); y++) {
+                        sendWheel(point, verticalSteps > 0 ? 16 : 8);
+                    }
+                },
+                pan: function(dx, dy) {
+                    var target = updateCanvas();
+                    if (!target) return;
+                    var view = viewport();
+                    state.tx += dx * view.width;
+                    state.ty += dy * view.height;
+                    var rect = target.getBoundingClientRect();
+                    var baseLeft = rect.left - (state.tx - dx * view.width);
+                    var baseTop = rect.top - (state.ty - dy * view.height);
+                    var minX = Math.min(0, view.width - baseLeft - target.offsetWidth * state.scale);
+                    var maxX = Math.max(0, -baseLeft);
+                    var minY = Math.min(0, view.height - baseTop - target.offsetHeight * state.scale);
+                    var maxY = Math.max(0, -baseTop);
+                    state.tx = clamp(state.tx, minX, maxX);
+                    state.ty = clamp(state.ty, minY, maxY);
+                    updateCanvas();
+                },
+                zoom: function(nx, ny, factor) {
+                    var target = updateCanvas();
+                    if (!target) return;
+                    var view = viewport();
+                    var nextScale = clamp(state.scale * factor, 1, 5);
+                    var ratio = nextScale / state.scale;
+                    var rect = target.getBoundingClientRect();
+                    var centerX = nx * view.width;
+                    var centerY = ny * view.height;
+                    var baseLeft = rect.left - state.tx;
+                    var baseTop = rect.top - state.ty;
+                    var nextLeft = centerX - (centerX - rect.left) * ratio;
+                    var nextTop = centerY - (centerY - rect.top) * ratio;
+                    state.tx = nextLeft - baseLeft;
+                    state.ty = nextTop - baseTop;
+                    state.scale = nextScale;
+                    var minX = Math.min(0, view.width - baseLeft - target.offsetWidth * state.scale);
+                    var maxX = Math.max(0, -baseLeft);
+                    var minY = Math.min(0, view.height - baseTop - target.offsetHeight * state.scale);
+                    var maxY = Math.max(0, -baseTop);
+                    state.tx = clamp(state.tx, minX, maxX);
+                    state.ty = clamp(state.ty, minY, maxY);
+                    updateCanvas();
+                }
+            };
+            document.documentElement.style.overflow = 'hidden';
+            document.body.style.overflow = 'hidden';
+            var controlBar = document.getElementById('noVNC_control_bar');
+            if (controlBar) controlBar.style.display = 'none';
+            var reportInteractionMode = function() {
+                var connectDialog = document.getElementById('noVNC_connect_dlg');
+                var dialog = document.getElementById('noVNC_credentials_dlg');
+                var needsInput = !!(
+                    (connectDialog && connectDialog.classList.contains('noVNC_open')) ||
+                    (dialog && dialog.classList.contains('noVNC_open'))
+                );
+                var handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pocketCrewInteractionMode;
+                if (handler) handler.postMessage(needsInput);
+                var bar = document.getElementById('noVNC_control_bar');
+                if (bar) bar.style.display = 'none';
+                updateCanvas();
+            };
+            if (window.__pocketCrewInteractionObserver) window.__pocketCrewInteractionObserver.disconnect();
+            if (document.body) {
+                window.__pocketCrewInteractionObserver = new MutationObserver(reportInteractionMode);
+                window.__pocketCrewInteractionObserver.observe(document.body, {
+                    subtree: true, childList: true, attributes: true, attributeFilter: ['class']
+                });
+            }
+            reportInteractionMode();
+            updateCanvas();
         })();
         """
         webView?.evaluateJavaScript(js, completionHandler: nil)
     }
 
     func sendShortcut(_ shortcut: RemoteKeyShortcut) {
-        let js: String
-        switch shortcut {
-        case .escape:
-            js = """
+        if shortcut == .windows {
+            let js = """
             (function() {
-                var btn = document.getElementById('noVNC_send_esc_button');
-                if (btn) { btn.click(); return; }
-                var target = document.getElementById('noVNC_keyboardinput') || document.querySelector('canvas') || document.activeElement || document.body;
-                target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
-                target.dispatchEvent(new KeyboardEvent('keyup', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+                var button = document.getElementById('noVNC_toggle_windows_button');
+                if (!button) return;
+                button.click();
+                setTimeout(function() { button.click(); }, 120);
             })();
             """
-        case .tab:
-            js = """
-            (function() {
-                var btn = document.getElementById('noVNC_send_tab_button');
-                if (btn) { btn.click(); return; }
-                var target = document.getElementById('noVNC_keyboardinput') || document.querySelector('canvas') || document.activeElement || document.body;
-                target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', keyCode: 9, bubbles: true }));
-                target.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', code: 'Tab', keyCode: 9, bubbles: true }));
-            })();
-            """
-        case .ctrlC:
-            js = """
-            (function() {
-                var target = document.getElementById('noVNC_keyboardinput') || document.querySelector('canvas') || document.activeElement || document.body;
-                target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Control', code: 'ControlLeft', keyCode: 17, ctrlKey: true, bubbles: true }));
-                target.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', keyCode: 67, ctrlKey: true, bubbles: true }));
-                target.dispatchEvent(new KeyboardEvent('keyup', { key: 'c', code: 'KeyC', keyCode: 67, ctrlKey: true, bubbles: true }));
-                target.dispatchEvent(new KeyboardEvent('keyup', { key: 'Control', code: 'ControlLeft', keyCode: 17, ctrlKey: false, bubbles: true }));
-            })();
-            """
-        case .windows:
-            js = """
-            (function() {
-                var btn = document.getElementById('noVNC_toggle_windows_button');
-                if (btn) { btn.click(); setTimeout(function() { btn.click(); }, 120); return; }
-                var target = document.getElementById('noVNC_keyboardinput') || document.querySelector('canvas') || document.activeElement || document.body;
-                target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Meta', code: 'MetaLeft', keyCode: 91, metaKey: true, bubbles: true }));
-                target.dispatchEvent(new KeyboardEvent('keyup', { key: 'Meta', code: 'MetaLeft', keyCode: 91, metaKey: false, bubbles: true }));
-            })();
-            """
-        case .enter:
-            js = """
-            (function() {
-                var target = document.getElementById('noVNC_keyboardinput') || document.querySelector('canvas') || document.activeElement || document.body;
-                target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
-                target.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
-            })();
-            """
+            webView?.evaluateJavaScript(js, completionHandler: nil)
+            return
         }
+
+        sendKeyStrokes(shortcut.keyStrokes)
+    }
+
+    func sendText(_ text: String) {
+        guard !text.isEmpty,
+              let data = try? JSONEncoder().encode(text),
+              let payload = String(data: data, encoding: .utf8) else {
+            return
+        }
+
+        let js = """
+        (function(committedText) {
+            var input = document.getElementById('noVNC_keyboardinput');
+            if (!input) return;
+            var state = window.__pocketCrewRemoteKeyboard || (window.__pocketCrewRemoteKeyboard = {});
+            var filler = new Array(100).join('_');
+            var previous = state.value || input.value || filler;
+            var next = previous + committedText;
+            input.value = next;
+            try { input.setSelectionRange(next.length, next.length); } catch (e) {}
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            state.value = next.length > 200 ? filler : next;
+            input.value = state.value;
+            try { input.setSelectionRange(input.value.length, input.value.length); } catch (e) {}
+        })(\(payload));
+        """
+        webView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    func sendBackspace() {
+        sendKeyStrokes([
+            RemoteKeyStroke(code: "Backspace", down: true, key: "Backspace", keyCode: 8),
+            RemoteKeyStroke(code: "Backspace", down: false, key: "Backspace", keyCode: 8)
+        ])
+    }
+
+    private func sendKeyStrokes(_ strokes: [RemoteKeyStroke]) {
+        guard !strokes.isEmpty,
+              let data = try? JSONEncoder().encode(strokes),
+              let payload = String(data: data, encoding: .utf8) else {
+            return
+        }
+
+        let js = """
+        (function(events) {
+            var input = document.getElementById('noVNC_keyboardinput');
+            if (!input) return;
+            events.forEach(function(event) {
+                input.dispatchEvent(new KeyboardEvent(event.down ? 'keydown' : 'keyup', {
+                    key: event.key, code: event.code, keyCode: event.keyCode,
+                    which: event.keyCode, bubbles: true, cancelable: true
+                }));
+            });
+        })(\(payload));
+        """
         webView?.evaluateJavaScript(js, completionHandler: nil)
     }
 }
@@ -100,6 +367,7 @@ struct RemoteDesktopView: View {
 
     @StateObject private var controller = RemoteDesktopController()
     @State private var showControls = true
+    @State private var keyboardActive = false
 
     var body: some View {
         ZStack {
@@ -112,6 +380,20 @@ struct RemoteDesktopView: View {
                 controller: controller
             )
             .ignoresSafeArea(edges: .bottom)
+
+            RemoteTouchSurface(onEvent: controller.handleTouch)
+                .ignoresSafeArea(edges: .bottom)
+                .allowsHitTesting(!controller.needsWebPageInput)
+                .accessibilityHidden(true)
+
+            RemoteKeyboardInput(
+                isActive: $keyboardActive,
+                onText: controller.sendText,
+                onBackspace: controller.sendBackspace,
+                onReturn: { controller.sendShortcut(.enter) }
+            )
+            .frame(width: 1, height: 1)
+            .accessibilityHidden(true)
 
             if controller.isLoading {
                 VStack(spacing: 12) {
@@ -177,6 +459,7 @@ struct RemoteDesktopView: View {
             .padding(.vertical, 8)
         }
         .statusBarHidden(!showControls)
+        .onDisappear { keyboardActive = false }
     }
 
     private var topBar: some View {
@@ -238,36 +521,52 @@ struct RemoteDesktopView: View {
     }
 
     private var shortcutBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                Button {
-                    controller.toggleKeyboard()
-                } label: {
-                    Label("键盘", systemImage: "keyboard")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .frame(height: 34)
-                        .glassEffect(.regular.tint(PocketPalette.accent.opacity(0.75)), in: .capsule)
-                }
-                .buttonStyle(.plain)
+        VStack(spacing: 4) {
+            Text("点按单击 · 长按右键 · 拖动滚动 · 捏合缩放")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.white.opacity(0.78))
 
-                ForEach(RemoteKeyShortcut.allCases) { shortcut in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
                     Button {
-                        controller.sendShortcut(shortcut)
+                        keyboardActive.toggle()
                     } label: {
-                        Text(shortcut.rawValue)
-                            .font(.caption.monospaced().weight(.semibold))
+                        Label(keyboardActive ? "收起键盘" : "键盘", systemImage: "keyboard")
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 11)
+                            .padding(.horizontal, 12)
                             .frame(height: 34)
-                            .glassEffect(.regular.tint(.black.opacity(0.45)), in: .capsule)
+                            .glassEffect(.regular.tint(PocketPalette.accent.opacity(0.75)), in: .capsule)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityHint("打开 iOS 键盘，文字将发送到远程电脑当前焦点")
+
+                    ForEach(RemoteKeyShortcut.allCases) { shortcut in
+                        Button {
+                            controller.sendShortcut(shortcut)
+                        } label: {
+                            Group {
+                                if ["↑", "↓", "←", "→"].contains(shortcut.rawValue) {
+                                    Text(shortcut.rawValue)
+                                        .font(.caption.monospaced().weight(.bold))
+                                        .frame(width: 34, height: 34)
+                                } else {
+                                    Text(shortcut.rawValue)
+                                        .font(.caption.monospaced().weight(.semibold))
+                                        .padding(.horizontal, 11)
+                                        .frame(height: 34)
+                                }
+                            }
+                            .foregroundStyle(.white)
+                            .glassEffect(.regular.tint(.black.opacity(0.45)), in: .capsule)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(shortcut.accessibilityLabel)
+                    }
                 }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 4)
         }
     }
 }
@@ -285,6 +584,7 @@ private struct NoVNCWebView: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.websiteDataStore = .nonPersistent()
+        config.userContentController.add(context.coordinator, name: "pocketCrewInteractionMode")
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
@@ -292,6 +592,7 @@ private struct NoVNCWebView: UIViewRepresentable {
         webView.backgroundColor = UIColor(red: 0.07, green: 0.09, blue: 0.10, alpha: 1.0)
         webView.scrollView.backgroundColor = webView.backgroundColor
         webView.scrollView.bounces = false
+        webView.scrollView.isScrollEnabled = false
         webView.allowsBackForwardNavigationGestures = false
         controller.webView = webView
 
@@ -305,7 +606,7 @@ private struct NoVNCWebView: UIViewRepresentable {
         controller.webView = uiView
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         private let vncPassword: String?
         private weak var controller: RemoteDesktopController?
         private var didSubmitPassword = false
@@ -319,12 +620,14 @@ private struct NoVNCWebView: UIViewRepresentable {
             Task { @MainActor in
                 controller?.isLoading = true
                 controller?.loadError = nil
+                controller?.needsWebPageInput = true
             }
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             Task { @MainActor in
                 controller?.isLoading = false
+                controller?.installRemoteInputBridge()
             }
             injectPasswordIfNeeded(into: webView)
         }
@@ -345,6 +648,17 @@ private struct NoVNCWebView: UIViewRepresentable {
             Task { @MainActor in
                 controller?.isLoading = false
                 controller?.loadError = error.localizedDescription
+                controller?.needsWebPageInput = false
+            }
+        }
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.name == "pocketCrewInteractionMode",
+                  let needsInput = message.body as? Bool else {
+                return
+            }
+            Task { @MainActor in
+                controller?.needsWebPageInput = needsInput
             }
         }
 

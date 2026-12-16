@@ -61,6 +61,41 @@ final class HostProfileStoreTests: XCTestCase {
 
         let decoded = try JSONDecoder().decode(HostProfile.self, from: legacyJSON)
         XCTAssertEqual(decoded.effectiveHerdrCommand, "hc connect")
+        XCTAssertEqual(decoded.integrationMode, .herdrCore)
         XCTAssertEqual(decoded.remoteScreen.mode, .disabled)
+    }
+
+    func testNewProfilesDefaultToHerdrCLI() {
+        let profile = HostProfile(name: "Herdr 主机", hostname: "workstation.local", username: "alice")
+        XCTAssertEqual(profile.integrationMode, .herdrCLI)
+        XCTAssertEqual(profile.remoteShell, .posix)
+        XCTAssertEqual(profile.effectiveHerdrCommand, "herdr")
+    }
+
+    func testDirectRemoteScreenRequiresHTTPSAndAHost() throws {
+        let secure = RemoteScreenConfiguration(
+            mode: .directURL,
+            directURLString: "https://workstation.example.ts.net/vnc.html?autoconnect=0&token=keep"
+        )
+        XCTAssertTrue(secure.isEnabled)
+        XCTAssertNoThrow(try secure.validate())
+        let normalizedComponents = URLComponents(url: try XCTUnwrap(secure.normalizedDirectURL), resolvingAgainstBaseURL: false)
+        XCTAssertEqual(normalizedComponents?.queryItems?.first(where: { $0.name == "autoconnect" })?.value, "1")
+        XCTAssertEqual(normalizedComponents?.queryItems?.first(where: { $0.name == "resize" })?.value, "scale")
+        XCTAssertEqual(normalizedComponents?.queryItems?.first(where: { $0.name == "token" })?.value, "keep")
+
+        let insecure = RemoteScreenConfiguration(
+            mode: .directURL,
+            directURLString: "http://workstation.example.ts.net/vnc.html"
+        )
+        XCTAssertFalse(insecure.isEnabled)
+        XCTAssertThrowsError(try insecure.validate())
+
+        let missingHost = RemoteScreenConfiguration(
+            mode: .directURL,
+            directURLString: "https:///vnc.html"
+        )
+        XCTAssertFalse(missingHost.isEnabled)
+        XCTAssertThrowsError(try missingHost.validate())
     }
 }

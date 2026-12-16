@@ -53,7 +53,7 @@ enum LiveHerdrConnectionError: Error, LocalizedError {
 /// Owns a live SSH connection to a remote computer, providing both
 /// Herdr Core JSON-RPC calls (`hc connect`) and SSH local port forwarding (`direct-tcpip`) for noVNC.
 @MainActor
-final class LiveHerdrConnection: AgentConnection {
+final class LiveHerdrConnection: LiveAgentConnection {
     let profile: HostProfile
     let hello: HerdrHelloResult
 
@@ -62,6 +62,8 @@ final class LiveHerdrConnection: AgentConnection {
 
     var displayName: String { "\(profile.name) · SSH" }
     var isLive: Bool { true }
+    var serverName: String { hello.core.name }
+    var serverVersion: String { hello.version }
 
     private init(
         profile: HostProfile,
@@ -182,24 +184,12 @@ final class LiveHerdrConnection: AgentConnection {
             )
 
         case .directURL:
-            guard let rawURL = URL(string: config.directURLString.trimmingCharacters(in: .whitespacesAndNewlines)),
-                  var components = URLComponents(url: rawURL, resolvingAgainstBaseURL: false) else {
-                throw LiveHerdrConnectionError.invalidRemoteScreenURL
-            }
-            var items = components.queryItems ?? []
-            if !items.contains(where: { $0.name == "autoconnect" }) {
-                items.append(URLQueryItem(name: "autoconnect", value: "1"))
-            }
-            if !items.contains(where: { $0.name == "resize" }) {
-                items.append(URLQueryItem(name: "resize", value: "scale"))
-            }
-            components.queryItems = items
-            guard let finalURL = components.url else {
+            guard let finalURL = config.normalizedDirectURL else {
                 throw LiveHerdrConnectionError.invalidRemoteScreenURL
             }
             return RemoteScreenSession(
                 title: profile.name,
-                subtitle: "Tailscale 直连 · \(rawURL.host ?? config.directURLString)",
+                subtitle: "Tailscale 直连 · \(finalURL.host ?? config.directURLString)",
                 url: finalURL,
                 vncPassword: vncPassword,
                 isTunneled: false,

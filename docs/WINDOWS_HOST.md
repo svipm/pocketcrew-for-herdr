@@ -1,14 +1,23 @@
 # Windows host setup
 
-PocketCrew connects directly to your Windows PC over Tailscale + SSH. This guide covers both **Herdr Core** (Agent inbox & terminal control) and **VNC + noVNC** (optional remote computer screen over the same SSH tunnel or Tailscale HTTPS).
+PocketCrew connects directly to your Windows PC over LAN or Tailscale SSH. This guide covers **Herdr CLI** (Agent inbox & terminal control) and **VNC + noVNC** (optional remote computer screen over the same SSH tunnel or Tailscale HTTPS). Existing Herdr Core installations remain supported.
 
 ## 1. Required host components (Agent & terminal control)
 
-- **Herdr Core (`hc.exe`)**, running in the Windows account that owns the terminals.
+- **Herdr CLI (`herdr.exe`)**, running in the Windows account that owns the Herdr server and agent panes.
+- **Herdr Core (`hc.exe`)** only when selecting the legacy Core backend in PocketCrew.
 - **Windows OpenSSH Server**, listening on loopback and the PC's Tailscale IPv4.
-- **Tailscale** on both the PC and iPhone, signed into the same tailnet.
+- **Tailscale** on both the PC and iPhone, signed into the same tailnet, when connecting from outside the LAN.
 
-Verify Herdr Core locally:
+Verify Herdr locally:
+
+```powershell
+herdr status server
+herdr api snapshot
+herdr agent list
+```
+
+For the legacy Herdr Core backend only:
 
 ```powershell
 hc server status
@@ -19,10 +28,15 @@ hc ls
 ## 2. SSH access & host-key verification
 
 In PocketCrew's **电脑与连接** page, enter:
-- **主机名**：PC's Tailscale IPv4（如 `100.x.y.z`）或 MagicDNS 名称
+- **主机名**：PC's LAN IPv4 / hostname, or its Tailscale IPv4（如 `100.x.y.z`）/ MagicDNS 名称
 - **SSH 端口**：`22`
 - **SSH 用户名**：Windows 账户名（注意：Windows Hello PIN 不能作为 SSH 密码，建议使用 Ed25519 私钥或账户密码）
-- **Herdr 命令**：默认 `hc connect`。若远程 SSH PATH 找不到 `hc`，可填写绝对路径，例如（PowerShell 默认 shell）：
+- **Agent 接入方式**：新配置选择 **Herdr CLI（推荐）**，远端 Shell 选择 **Windows PowerShell**。SSH 用户必须与 Herdr 服务运行账户相同。
+- **Herdr CLI 路径**：默认 `herdr`。SSH exec 使用非交互 Shell，不会加载用户 PATH 配置；如果找不到命令，填写 exe 的完整路径，例如：
+  ```powershell
+  C:/Users/<用户名>/.local/bin/herdr.exe
+  ```
+- 只有使用旧版 Herdr Core 时才选择兼容模式并填写 `hc connect`。如果 SSH PATH 找不到 `hc`，可填写完整命令，例如：
   ```powershell
   & "C:/Users/<用户名>/AppData/Local/Programs/herdr-core/hc.exe" connect
   ```
@@ -55,6 +69,7 @@ PocketCrew supports viewing and controlling the full Windows desktop inside the 
    - 目标地址：`127.0.0.1`，端口：`6080`，入口路径：`/vnc.html`
    - 可选填入 VNC 密码（安全存入 iOS 钥匙串）
    - 连接电脑后，点击首页或会话详情页右上角的 **屏幕图标**，PocketCrew 会自动通过现有 SSH 连接建立加密隧道并打开桌面。
+   - Herdr Agent 会话是 PocketCrew 的主流程，远程桌面用于需要时接管电脑。点按可单击，长按可右键，拖动可滚动，双指捏合可放大/缩小；放大后拖动画面可平移。底部 Liquid Glass 键盘按钮会打开 iOS 键盘，文字发送到远端当前焦点，Esc、Tab、方向键等快捷键可直接发送。
 
 ### 备选方式：Tailscale HTTPS (`tailscale serve`)
 

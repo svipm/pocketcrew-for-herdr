@@ -26,6 +26,7 @@ private enum InboxLayout: String, CaseIterable, Identifiable {
 
 struct InboxView: View {
     @EnvironmentObject private var inbox: InboxStore
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var filter: InboxFilter = .all
     @State private var layout: InboxLayout = .cards
@@ -115,6 +116,20 @@ struct InboxView: View {
             .task {
                 await inbox.loadSavedProfiles()
             }
+            .task(id: scenePhase) {
+                guard scenePhase == .active else { return }
+                while !Task.isCancelled {
+                    do {
+                        try await Task.sleep(for: .seconds(10))
+                    } catch {
+                        return
+                    }
+                    if Task.isCancelled { return }
+                    if inbox.isLive {
+                        await inbox.refreshSessions()
+                    }
+                }
+            }
         }
         .tint(PocketPalette.accent)
         .preferredColorScheme(.light)
@@ -149,17 +164,6 @@ struct InboxView: View {
                 Spacer()
 
                 Button {
-                    Task { await inbox.openRemoteScreen() }
-                } label: {
-                    Image(systemName: "display")
-                        .font(.system(size: 16, weight: .semibold))
-                        .frame(width: 43, height: 43)
-                }
-                .buttonStyle(.glass)
-                .tint(inbox.canOpenRemoteScreen ? PocketPalette.accent : PocketPalette.muted)
-                .accessibilityLabel("打开远程电脑屏幕")
-
-                Button {
                     showingConnectionSetup = true
                 } label: {
                     Image(systemName: inbox.savedProfiles.isEmpty ? "plus" : "desktopcomputer")
@@ -176,12 +180,12 @@ struct InboxView: View {
                 Text(Date.now.formatted(.dateTime.month(.wide).day().weekday(.wide).locale(Locale(identifier: "zh_CN"))))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(PocketPalette.accent)
-                Text("你的开发进度，一目了然。")
+                Text("你的 Agent，随时可接管。")
                     .font(.system(size: 25, weight: .bold, design: .rounded))
                     .tracking(-0.8)
                     .foregroundStyle(PocketPalette.ink)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("通过 Tailscale 直连电脑 · 随时掌控 Agent、终端与桌面")
+                Text("连接 Herdr Core · 手机上继续 Agent 对话与任务")
                     .font(.subheadline)
                     .foregroundStyle(PocketPalette.muted)
             }
@@ -432,7 +436,7 @@ struct InboxView: View {
                 }
                 Spacer(minLength: 2)
 
-            case .connected(let hostName, let coreName, let coreVersion):
+            case .connected(let hostName, let serverName, let serverVersion):
                 Circle()
                     .fill(PocketPalette.accent)
                     .frame(width: 9, height: 9)
@@ -441,7 +445,7 @@ struct InboxView: View {
                         .font(.caption.weight(.bold))
                         .foregroundStyle(PocketPalette.ink)
                         .lineLimit(1)
-                    Text("Herdr \(coreVersion) · \(coreName)")
+                    Text("Herdr \(serverVersion) · \(serverName)")
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(PocketPalette.muted)
                         .lineLimit(1)
@@ -680,6 +684,7 @@ extension AgentStatus {
         case .running: "运行中"
         case .completed: "已完成"
         case .idle: "已暂停"
+        case .unknown: "状态未知"
         }
     }
 }

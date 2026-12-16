@@ -2,6 +2,11 @@ import XCTest
 @testable import PocketCrew
 
 final class HerdrCoreMappingTests: XCTestCase {
+    func testUnknownAgentStateIsNotReportedAsRunning() {
+        XCTAssertEqual(AgentStatus.fromHerdr(programState: "unknown", terminalState: "live"), .unknown)
+        XCTAssertEqual(AgentStatus.fromHerdr(programState: "future_state", terminalState: "live"), .unknown)
+    }
+
     func testMapsWindowsTerminalWhilePreservingRawStatusWord() throws {
         let json = Data("""
         {

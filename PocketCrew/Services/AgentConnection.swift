@@ -6,12 +6,25 @@ struct SendDeliveryReceipt: Sendable, Equatable {
     let reportedStatus: String?
 }
 
-/// Boundary between the SwiftUI app and a direct Herdr Core transport.
+/// Boundary between the SwiftUI app and an Agent message transport.
 @MainActor
 protocol AgentConnection {
     var displayName: String { get }
     var isLive: Bool { get }
     func send(_ message: String, to session: AgentSession, force: Bool) async throws -> SendDeliveryReceipt
+}
+
+@MainActor
+protocol LiveAgentConnection: AgentConnection {
+    var profile: HostProfile { get }
+    var serverName: String { get }
+    var serverVersion: String { get }
+
+    func listTerminals(includeFinished: Bool) async throws -> HerdrTerminalListResult
+    func readTerminal(_ address: String, historyLines: Int) async throws -> HerdrTerminalReadResult
+    func interruptTerminal(_ address: String) async throws
+    func openRemoteScreen(vncPassword: String?) async throws -> RemoteScreenSession
+    func close() async
 }
 
 @MainActor

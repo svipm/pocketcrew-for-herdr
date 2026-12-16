@@ -5,6 +5,7 @@ enum AgentStatus: String, CaseIterable, Identifiable {
     case running = "运行中"
     case completed = "已完成"
     case idle = "已暂停"
+    case unknown = "状态未知"
 
     var id: String { rawValue }
 
@@ -18,7 +19,7 @@ enum AgentStatus: String, CaseIterable, Identifiable {
 
         guard let raw = programState?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
               !raw.isEmpty else {
-            return .idle
+            return .unknown
         }
 
         switch raw {
@@ -30,8 +31,10 @@ enum AgentStatus: String, CaseIterable, Identifiable {
             return .completed
         case "idle", "paused", "ready", "stopped":
             return .idle
+        case "unknown":
+            return .unknown
         default:
-            return .running
+            return .unknown
         }
     }
 }
@@ -213,7 +216,10 @@ struct AgentSession: Identifiable {
             return msg
         }
         if let raw = terminal.status?.state, !raw.isEmpty {
-            return "程序状态：\(raw)（轮次 \(terminal.turn ?? 0)）"
+            if let turn = terminal.turn {
+                return "程序状态：\(raw)（轮次 \(turn)）"
+            }
+            return "程序状态：\(raw)"
         }
         if let cwd = terminal.cwd, !cwd.isEmpty {
             return cwd
