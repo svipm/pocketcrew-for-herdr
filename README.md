@@ -19,6 +19,8 @@ This is a **local interactive UI prototype**. It includes sample sessions, inbox
 
 The setup screen can save host profiles and SSH passwords or unencrypted OpenSSH private keys. Host details are stored locally and credentials are stored in Keychain. SSH host verification and the Herdr connection are not active yet, so saved profiles are not connected or tested. Live terminal data and message sending are not implemented. A macOS CI workflow is configured to run the iOS unit tests.
 
+See [Windows host setup](docs/WINDOWS_HOST.md) for preparing a PC with Herdr Core, OpenSSH, and Tailscale. Host preparation is independent of the app's unfinished SSH transport.
+
 ## Open in Xcode
 
 This project uses XcodeGen to keep the project definition readable. On a Mac with Xcode installed:
