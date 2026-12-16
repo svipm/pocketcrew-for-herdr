@@ -12,6 +12,8 @@ struct ConnectionSetupView: View {
     @EnvironmentObject private var inbox: InboxStore
     @Environment(\.dismiss) private var dismiss
 
+    @State private var editingProfile: HostProfile?
+    @State private var suppressCommandAutoReset = false
     @State private var name = ""
     @State private var host = ""
     @State private var port = "22"
@@ -30,6 +32,7 @@ struct ConnectionSetupView: View {
     @State private var screenPath = "/vnc.html"
     @State private var screenDirectURL = ""
     @State private var vncPassword = ""
+    @State private var clearExistingVNCPassword = false
 
     @State private var isPickingKey = false
     @State private var profiles: [HostProfile] = []
@@ -56,10 +59,28 @@ struct ConnectionSetupView: View {
                 }
             }
 
-            Section("电脑与 SSH 信息") {
+            if let editingProfile {
+                Section {
+                    HStack {
+                        Label("正在编辑：\(editingProfile.name)", systemImage: "pencil.circle.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(PocketPalette.accent)
+                        Spacer()
+                        Button("取消编辑") {
+                            resetForm()
+                        }
+                        .font(.caption.weight(.semibold))
+                    }
+                    Text("留空 SSH 密码或私钥将保留钥匙串中已保存的原有凭据。")
+                        .font(.caption2)
+                        .foregroundStyle(PocketPalette.muted)
+                }
+            }
+
+            Section(editingProfile == nil ? "添加新电脑 · SSH 信息" : "编辑电脑 · SSH 信息") {
                 TextField("电脑名称（例如：工作电脑）", text: $name)
                     .textContentType(.name)
-                TextField("电脑 IP 或主机名", text: $host)
+                TextField("电脑 IP 或主机名（如 192.168.1.10 或 100.x.y.z）", text: $host)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
@@ -77,6 +98,10 @@ struct ConnectionSetupView: View {
                     }
                 }
                 .onChange(of: integrationMode) { _, newValue in
+                    if suppressCommandAutoReset {
+                        suppressCommandAutoReset = false
+                        return
+                    }
                     herdrCommand = newValue.defaultCommand
                 }
 
@@ -115,14 +140,20 @@ struct ConnectionSetupView: View {
                 }
                 switch credentialMode {
                 case .password:
-                    SecureField("SSH 密码", text: $password)
+                    SecureField(
+                        editingProfile == nil ? "SSH 密码" : "SSH 密码（留空保留原凭据）",
+                        text: $password
+                    )
                         .textContentType(.password)
                 case .privateKey:
                     VStack(alignment: .leading, spacing: 7) {
                         Button {
                             isPickingKey = true
                         } label: {
-                            Label(privateKeyFileName ?? "选择私钥文件", systemImage: "key.horizontal")
+                            Label(
+                                privateKeyFileName ?? (editingProfile == nil ? "选择私钥文件" : "选择新私钥文件（留空保留原凭据）"),
+                                systemImage: "key.horizontal"
+                            )
                         }
                         Text("请选择未加密的 OpenSSH Ed25519 或 ECDSA 私钥。私钥将保存在系统钥匙串中。")
                             .font(.caption2)
@@ -155,7 +186,16 @@ struct ConnectionSetupView: View {
                         .font(.callout.monospaced())
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    SecureField("VNC 密码（可选，保存在钥匙串）", text: $vncPassword)
+                    SecureField(
+                        editingProfile?.remoteScreen.passwordCredentialID != nil
+                            ? "VNC 密码（已保存，留空保留）"
+                            : "VNC 密码（可选，保存在钥匙串）",
+                        text: $vncPassword
+                    )
+                    if editingProfile?.remoteScreen.passwordCredentialID != nil {
+                        Toggle("清除已保存的 VNC 密码", isOn: $clearExistingVNCPassword)
+                            .font(.caption)
+                    }
                     Text("通过已建立的 SSH 隧道将本机端口转发到电脑的 127.0.0.1:\(screenRemotePort)，电脑无需额外对外开放 VNC 端口。")
                         .font(.caption2)
                         .foregroundStyle(PocketPalette.muted)
@@ -166,7 +206,16 @@ struct ConnectionSetupView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
-                    SecureField("VNC 密码（可选，保存在钥匙串）", text: $vncPassword)
+                    SecureField(
+                        editingProfile?.remoteScreen.passwordCredentialID != nil
+                            ? "VNC 密码（已保存，留空保留）"
+                            : "VNC 密码（可选，保存在钥匙串）",
+                        text: $vncPassword
+                    )
+                    if editingProfile?.remoteScreen.passwordCredentialID != nil {
+                        Toggle("清除已保存的 VNC 密码", isOn: $clearExistingVNCPassword)
+                            .font(.caption)
+                    }
                     Text("适合电脑已使用 `tailscale serve` 挂载 noVNC HTTPS 服务的场景。")
                         .font(.caption2)
                         .foregroundStyle(PocketPalette.muted)
@@ -183,7 +232,7 @@ struct ConnectionSetupView: View {
                             ProgressView()
                                 .padding(.trailing, 6)
                         }
-                        Text("保存并立即连接")
+                        Text(editingProfile == nil ? "保存并立即连接" : "更新并重新连接")
                             .fontWeight(.semibold)
                         Spacer()
                     }
@@ -195,7 +244,7 @@ struct ConnectionSetupView: View {
                 } label: {
                     HStack {
                         Spacer()
-                        Text("仅保存配置")
+                        Text(editingProfile == nil ? "仅保存配置" : "仅保存修改")
                         Spacer()
                     }
                 }
@@ -269,6 +318,13 @@ struct ConnectionSetupView: View {
                     .font(.caption2)
                     .foregroundStyle(PocketPalette.muted)
                 }
+
+                Text("·")
+                    .font(.caption2)
+                    .foregroundStyle(PocketPalette.muted)
+                Text(profile.integrationMode == .herdrCLI ? "CLI" : "Core")
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(PocketPalette.muted)
             }
 
             HStack(spacing: 10) {
@@ -302,6 +358,12 @@ struct ConnectionSetupView: View {
                     .tint(PocketPalette.accent)
                 }
 
+                Button("编辑") {
+                    beginEditing(profile)
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.bordered)
+
                 if profile.trustedHostKeyFingerprint != nil {
                     Button("重置指纹", role: .destructive) {
                         Task { await resetFingerprint(for: profile) }
@@ -312,6 +374,54 @@ struct ConnectionSetupView: View {
             }
         }
         .padding(.vertical, 4)
+    }
+
+    private func beginEditing(_ profile: HostProfile) {
+        editingProfile = profile
+        name = profile.name
+        host = profile.hostname
+        port = String(profile.port)
+        username = profile.username
+        if integrationMode != profile.integrationMode {
+            suppressCommandAutoReset = true
+            integrationMode = profile.integrationMode
+        }
+        remoteShell = profile.remoteShell
+        herdrCommand = profile.herdrCommand
+        password = ""
+        privateKey = ""
+        privateKeyFileName = nil
+        screenMode = profile.remoteScreen.mode
+        screenRemoteHost = profile.remoteScreen.remoteHost
+        screenRemotePort = String(profile.remoteScreen.remotePort)
+        screenPath = profile.remoteScreen.path
+        screenDirectURL = profile.remoteScreen.directURLString
+        vncPassword = ""
+        clearExistingVNCPassword = false
+    }
+
+    private func resetForm() {
+        editingProfile = nil
+        name = ""
+        host = ""
+        port = "22"
+        username = ""
+        if integrationMode != .herdrCLI {
+            suppressCommandAutoReset = true
+            integrationMode = .herdrCLI
+        }
+        remoteShell = .posix
+        herdrCommand = HerdrIntegrationMode.herdrCLI.defaultCommand
+        password = ""
+        privateKey = ""
+        privateKeyFileName = nil
+        screenMode = .sshTunnelNoVNC
+        screenRemoteHost = "127.0.0.1"
+        screenRemotePort = "6080"
+        screenPath = "/vnc.html"
+        screenDirectURL = ""
+        vncPassword = ""
+        clearExistingVNCPassword = false
     }
 
     private var canSave: Bool {
@@ -332,6 +442,15 @@ struct ConnectionSetupView: View {
                   !host.isEmpty else { return false }
         }
 
+        if editingProfile != nil {
+            switch credentialMode {
+            case .password:
+                return true
+            case .privateKey:
+                return privateKey.isEmpty || privateKey.contains("BEGIN OPENSSH PRIVATE KEY")
+            }
+        }
+
         switch credentialMode {
         case .password: return !password.isEmpty
         case .privateKey: return privateKey.contains("BEGIN OPENSSH PRIVATE KEY")
@@ -345,23 +464,47 @@ struct ConnectionSetupView: View {
     private func saveProfile(connectImmediately: Bool) {
         guard canSave, let numericPort = UInt16(port) else { return }
         isSaving = true
+        let existing = editingProfile
         Task {
-            let credentialID = UUID()
-            let credential: SSHCredential
+            let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            let credentialID = existing?.credentialID ?? UUID()
+            let newCredential: SSHCredential?
             switch credentialMode {
-            case .password: credential = .password(password)
-            case .privateKey: credential = .privateKey(privateKey)
+            case .password:
+                newCredential = password.isEmpty ? nil : .password(password)
+            case .privateKey:
+                newCredential = privateKey.isEmpty ? nil : .privateKey(privateKey)
             }
 
-            var vncCredentialID: UUID?
-            let trimmedVNCPassword = vncPassword
-            if screenMode != .disabled, !trimmedVNCPassword.isEmpty {
-                vncCredentialID = UUID()
+            let existingVNCID = existing?.remoteScreen.passwordCredentialID
+            let shouldRemoveVNC = screenMode == .disabled || clearExistingVNCPassword
+            let vncCredentialID: UUID?
+            let newVNCPassword: String?
+            if shouldRemoveVNC {
+                vncCredentialID = nil
+                newVNCPassword = nil
+            } else if !vncPassword.isEmpty {
+                vncCredentialID = existingVNCID ?? UUID()
+                newVNCPassword = vncPassword
+            } else {
+                vncCredentialID = existingVNCID
+                newVNCPassword = nil
+            }
+
+            // Reset host key trust if the SSH endpoint changed.
+            let preservedFingerprint: String?
+            if let existing,
+               existing.hostname.caseInsensitiveCompare(trimmedHost) == .orderedSame,
+               existing.port == numericPort {
+                preservedFingerprint = existing.trustedHostKeyFingerprint
+            } else {
+                preservedFingerprint = nil
             }
 
             do {
-                let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
-                let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
                 let screenConfig = RemoteScreenConfiguration(
                     mode: screenMode,
                     remoteHost: screenRemoteHost.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -372,11 +515,13 @@ struct ConnectionSetupView: View {
                 )
 
                 let profile = HostProfile(
+                    id: existing?.id ?? UUID(),
                     name: trimmedName.isEmpty ? trimmedHost : trimmedName,
                     hostname: trimmedHost,
                     port: numericPort,
-                    username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+                    username: trimmedUser,
                     credentialID: credentialID,
+                    trustedHostKeyFingerprint: preservedFingerprint,
                     integrationMode: integrationMode,
                     remoteShell: remoteShell,
                     herdrCommand: herdrCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -385,35 +530,40 @@ struct ConnectionSetupView: View {
                     remoteScreen: screenConfig
                 )
 
-                try await inbox.credentialStore.save(credential, id: credentialID)
-                if let vncID = vncCredentialID {
+                let createdNewCredential = existing == nil
+                if let newCredential {
+                    try await inbox.credentialStore.save(newCredential, id: credentialID)
+                }
+                let createdNewVNCCredential = existingVNCID == nil && vncCredentialID != nil
+                if let vncID = vncCredentialID, let newVNCPassword {
                     do {
-                        try await inbox.credentialStore.save(.password(trimmedVNCPassword), id: vncID)
+                        try await inbox.credentialStore.save(.password(newVNCPassword), id: vncID)
                     } catch {
-                        try? await inbox.credentialStore.delete(id: credentialID)
+                        if createdNewCredential {
+                            try? await inbox.credentialStore.delete(id: credentialID)
+                        }
                         throw error
                     }
                 }
                 do {
                     try await inbox.profileStore.save(profile)
                 } catch {
-                    try? await inbox.credentialStore.delete(id: credentialID)
-                    if let vncID = vncCredentialID {
+                    if createdNewCredential {
+                        try? await inbox.credentialStore.delete(id: credentialID)
+                    }
+                    if createdNewVNCCredential, let vncID = vncCredentialID {
                         try? await inbox.credentialStore.delete(id: vncID)
                     }
                     throw error
                 }
 
+                if shouldRemoveVNC, let oldVNCID = existingVNCID {
+                    try? await inbox.credentialStore.delete(id: oldVNCID)
+                }
+
                 await reloadProfiles()
                 await inbox.loadSavedProfiles()
-
-                password = ""
-                privateKey = ""
-                privateKeyFileName = nil
-                vncPassword = ""
-                host = ""
-                username = ""
-                name = ""
+                resetForm()
 
                 if connectImmediately {
                     isSaving = false
@@ -421,7 +571,9 @@ struct ConnectionSetupView: View {
                     await inbox.connect(to: profile)
                     return
                 } else {
-                    message = "电脑配置已保存到本机和钥匙串，可在上方列表中点击连接。"
+                    message = existing == nil
+                        ? "电脑配置已保存到本机和钥匙串，可在上方列表中点击连接。"
+                        : "电脑配置已更新。"
                 }
             } catch {
                 message = "保存电脑配置失败：\(error.localizedDescription)"
@@ -473,6 +625,9 @@ struct ConnectionSetupView: View {
         Task {
             do {
                 for profile in removed {
+                    if editingProfile?.id == profile.id {
+                        resetForm()
+                    }
                     if inbox.activeProfile?.id == profile.id {
                         await inbox.disconnectToPreview()
                     }

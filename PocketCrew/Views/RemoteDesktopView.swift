@@ -74,9 +74,14 @@ final class RemoteDesktopController: ObservableObject {
     @Published var isLoading = true
     @Published var loadError: String?
     @Published var needsWebPageInput = true
+    @Published private(set) var currentZoomScale: CGFloat = 1
 
     fileprivate weak var webView: WKWebView?
-    private var zoomScale: CGFloat = 1
+    private var zoomScale: CGFloat = 1 {
+        didSet {
+            currentZoomScale = zoomScale
+        }
+    }
 
     func reload() {
         loadError = nil
@@ -85,10 +90,17 @@ final class RemoteDesktopController: ObservableObject {
         webView?.reload()
     }
 
+    func resetZoom() {
+        zoomScale = 1
+        evaluateInputCall("resetZoom()")
+    }
+
     func handleTouch(_ event: RemoteTouchEvent) {
         switch event {
         case .click(let point):
             evaluateInputCall("click(\(point.x),\(point.y))")
+        case .doubleClick(let point):
+            evaluateInputCall("doubleClick(\(point.x),\(point.y))")
         case .rightClick(let point):
             evaluateInputCall("rightClick(\(point.x),\(point.y))")
         case .scroll(let center, let delta):
@@ -194,7 +206,17 @@ final class RemoteDesktopController: ObservableObject {
             };
             window.__pocketCrewRemoteInput = {
                 click: function(nx, ny) { click(nx, ny, 1); },
+                doubleClick: function(nx, ny) {
+                    click(nx, ny, 1);
+                    setTimeout(function() { click(nx, ny, 1); }, 45);
+                },
                 rightClick: function(nx, ny) { click(nx, ny, 4); },
+                resetZoom: function() {
+                    state.scale = 1;
+                    state.tx = 0;
+                    state.ty = 0;
+                    updateCanvas();
+                },
                 scroll: function(nx, ny, dx, dy) {
                     var point = remotePoint(nx, ny);
                     if (!point) return;
@@ -492,6 +514,21 @@ struct RemoteDesktopView: View {
 
             Spacer()
 
+            if controller.currentZoomScale > 1.01 {
+                Button {
+                    controller.resetZoom()
+                } label: {
+                    Text(String(format: "%.1fx", controller.currentZoomScale))
+                        .font(.caption.monospaced().weight(.bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .frame(height: 36)
+                        .glassEffect(.regular.tint(PocketPalette.accent.opacity(0.65)), in: .capsule)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("重置缩放为 100%")
+            }
+
             Button {
                 controller.reload()
             } label: {
@@ -522,7 +559,7 @@ struct RemoteDesktopView: View {
 
     private var shortcutBar: some View {
         VStack(spacing: 4) {
-            Text("点按单击 · 长按右键 · 拖动滚动 · 捏合缩放")
+            Text("点按单击 · 双击左键 · 长按右键 · 拖动滚动 · 捏合缩放")
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.white.opacity(0.78))
 

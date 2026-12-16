@@ -6,6 +6,9 @@ enum RemoteTouchEvent {
     /// A one-finger tap, reported at the normalized release location.
     case click(point: CGPoint)
 
+    /// A one-finger double tap, reported at the normalized release location.
+    case doubleClick(point: CGPoint)
+
     /// A one-finger long press, reported once after the press is recognized.
     case rightClick(point: CGPoint)
 
@@ -64,8 +67,15 @@ struct RemoteTouchSurface: UIViewRepresentable {
             onEvent(.click(point: normalized(recognizer.location(in: view), in: view)))
         }
 
+        func handleDoubleTap(_ recognizer: UITapGestureRecognizer, in view: UIView) {
+            guard recognizer.state == .ended else { return }
+            onEvent(.doubleClick(point: normalized(recognizer.location(in: view), in: view)))
+        }
+
         func handleLongPress(_ recognizer: UILongPressGestureRecognizer, in view: UIView) {
             guard recognizer.state == .began else { return }
+            let feedback = UIImpactFeedbackGenerator(style: .medium)
+            feedback.impactOccurred()
             onEvent(.rightClick(point: normalized(recognizer.location(in: view), in: view)))
         }
 
@@ -203,7 +213,13 @@ final class RemoteTouchGestureView: UIView {
     private func installRecognizers() {
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
         tap.numberOfTouchesRequired = 1
+        tap.numberOfTapsRequired = 1
         tap.cancelsTouchesInView = false
+
+        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
+        doubleTap.numberOfTouchesRequired = 1
+        doubleTap.numberOfTapsRequired = 2
+        doubleTap.cancelsTouchesInView = false
 
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
         longPress.numberOfTouchesRequired = 1
@@ -223,15 +239,16 @@ final class RemoteTouchGestureView: UIView {
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
         pinch.cancelsTouchesInView = false
 
-        // A tap waits for both competing one-finger gestures to fail. Once a
-        // long press begins, its release cannot also be reported as a click.
+        // A single tap waits for competing one-finger gestures to fail so
+        // double-taps, long presses, and drags do not double-fire a click.
+        tap.require(toFail: doubleTap)
         tap.require(toFail: longPress)
         tap.require(toFail: oneFingerPan)
         oneFingerPan.require(toFail: longPress)
 
         self.twoFingerPan = scrollPan
         self.pinch = pinch
-        recognizers = [tap, longPress, oneFingerPan, scrollPan, pinch]
+        recognizers = [tap, doubleTap, longPress, oneFingerPan, scrollPan, pinch]
         recognizers.forEach(addGestureRecognizer)
     }
 
@@ -245,6 +262,10 @@ final class RemoteTouchGestureView: UIView {
 
     @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
         coordinator?.handleTap(recognizer, in: self)
+    }
+
+    @objc private func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
+        coordinator?.handleDoubleTap(recognizer, in: self)
     }
 
     @objc private func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {

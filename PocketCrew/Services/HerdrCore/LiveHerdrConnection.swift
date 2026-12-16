@@ -35,6 +35,7 @@ enum LiveHerdrConnectionError: Error, LocalizedError {
     case sessionBlocked(message: String)
     case remoteScreenNotConfigured
     case invalidRemoteScreenURL
+    case unsupportedControlAction
 
     var errorDescription: String? {
         switch self {
@@ -46,6 +47,8 @@ enum LiveHerdrConnectionError: Error, LocalizedError {
             return "这台电脑尚未启用远程屏幕。请先在电脑配置中开启 SSH 隧道或填写 Tailscale 地址。"
         case .invalidRemoteScreenURL:
             return "无法生成有效的远程屏幕访问地址，请检查端口和路径设置。"
+        case .unsupportedControlAction:
+            return "当前连接模式不支持此快捷键操作，请改用 Herdr CLI 模式或打开远程屏幕。"
         }
     }
 }
@@ -60,10 +63,13 @@ final class LiveHerdrConnection: LiveAgentConnection {
     private let sshManager: SSHClientSessionManager
     private let api: HerdrCoreAPI
 
-    var displayName: String { "\(profile.name) · SSH" }
+    var displayName: String { "\(profile.name) · Herdr Core" }
     var isLive: Bool { true }
     var serverName: String { hello.core.name }
     var serverVersion: String { hello.version }
+    var isTransportActive: Bool {
+        get async { await sshManager.isActive }
+    }
 
     private init(
         profile: HostProfile,

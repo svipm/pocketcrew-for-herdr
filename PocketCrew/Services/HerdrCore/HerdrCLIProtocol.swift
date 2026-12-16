@@ -2,24 +2,35 @@ import Foundation
 
 /// The `herdr api snapshot` response used by Herdr CLI protocol 22.
 ///
-/// Herdr CLI versions have emitted both a bare snapshot and a JSON-RPC-like
-/// `{ "result": snapshot }` envelope, so the decoder accepts either shape.
+/// Herdr CLI `herdr api snapshot` emits:
+/// `{"id":"...","result":{"type":"session_snapshot","snapshot":{"version":...,"protocol":22,"agents":[...],"workspaces":[...]}}}`.
+/// For compatibility, the decoder also accepts a direct snapshot object or
+/// `{ "result": snapshot }` without the nested `"snapshot"` key.
 struct HerdrCLISnapshot: Codable, Equatable, Sendable {
     let version: String?
     let protocolVersion: Int?
     let agents: [HerdrCLIAgent]
+    let workspaces: [HerdrCLIWorkspace]
 
     enum CodingKeys: String, CodingKey {
         case version
         case protocolVersion = "protocol"
         case agents
+        case workspaces
         case result
+        case snapshot
     }
 
-    init(version: String? = nil, protocolVersion: Int? = nil, agents: [HerdrCLIAgent]) {
+    init(
+        version: String? = nil,
+        protocolVersion: Int? = nil,
+        agents: [HerdrCLIAgent],
+        workspaces: [HerdrCLIWorkspace] = []
+    ) {
         self.version = version
         self.protocolVersion = protocolVersion
         self.agents = agents
+        self.workspaces = workspaces
     }
 
     static func decode(data: Data) throws -> HerdrCLISnapshot {
@@ -28,18 +39,31 @@ struct HerdrCLISnapshot: Codable, Equatable, Sendable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        if !container.contains(.agents), container.contains(.result) {
-            let nestedDecoder = try container.superDecoder(forKey: .result)
-            let snapshot = try HerdrCLISnapshot(from: nestedDecoder)
-            version = snapshot.version
-            protocolVersion = snapshot.protocolVersion
-            agents = snapshot.agents
-            return
+        if !container.contains(.agents) {
+            if container.contains(.snapshot) {
+                let nestedDecoder = try container.superDecoder(forKey: .snapshot)
+                let decoded = try HerdrCLISnapshot(from: nestedDecoder)
+                version = decoded.version
+                protocolVersion = decoded.protocolVersion
+                agents = decoded.agents
+                workspaces = decoded.workspaces
+                return
+            }
+            if container.contains(.result) {
+                let nestedDecoder = try container.superDecoder(forKey: .result)
+                let decoded = try HerdrCLISnapshot(from: nestedDecoder)
+                version = decoded.version
+                protocolVersion = decoded.protocolVersion
+                agents = decoded.agents
+                workspaces = decoded.workspaces
+                return
+            }
         }
 
         version = try container.decodeIfPresent(String.self, forKey: .version)
         protocolVersion = try container.decodeIfPresent(Int.self, forKey: .protocolVersion)
         agents = try container.decode([HerdrCLIAgent].self, forKey: .agents)
+        workspaces = try container.decodeIfPresent([HerdrCLIWorkspace].self, forKey: .workspaces) ?? []
     }
 
     func encode(to encoder: Encoder) throws {
@@ -47,10 +71,24 @@ struct HerdrCLISnapshot: Codable, Equatable, Sendable {
         try container.encodeIfPresent(version, forKey: .version)
         try container.encodeIfPresent(protocolVersion, forKey: .protocolVersion)
         try container.encode(agents, forKey: .agents)
+        if !workspaces.isEmpty {
+            try container.encode(workspaces, forKey: .workspaces)
+        }
     }
 
-    /// All snapshot agents mapped to the app's existing terminal model.
-    var terminals: [HerdrTerminal] { agents.map(\.herdrTerminal) }
+    /// All snapshot agents mapped to the app's existing terminal model, enriched with workspace labels.
+    var terminals: [HerdrTerminal] {
+        let workspaceLabels = Dictionary(
+            workspaces.compactMap { ws -> (String, String)? in
+                guard let label = ws.label?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty else {
+                    return nil
+                }
+                return (ws.workspaceID, label)
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return agents.map { $0.herdrTerminal(workspaceLabel: $0.workspaceID.flatMap { workspaceLabels[$0] }) }
+    }
 
     /// Converts the CLI snapshot to the app's existing terminal-list model.
     /// Agent completion does not mean that its pane has exited.
@@ -59,6 +97,23 @@ struct HerdrCLISnapshot: Codable, Equatable, Sendable {
             terminals: terminals,
             hiddenFinished: 0
         )
+    }
+}
+
+/// A workspace entry from the public Herdr snapshot schema.
+struct HerdrCLIWorkspace: Codable, Equatable, Sendable {
+    let workspaceID: String
+    let label: String?
+    let number: Int?
+    let agentStatus: String?
+    let focused: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case workspaceID = "workspace_id"
+        case label
+        case number
+        case agentStatus = "agent_status"
+        case focused
     }
 }
 
@@ -110,10 +165,15 @@ struct HerdrCLIAgent: Codable, Equatable, Sendable {
 
     /// `pane_id` is the CLI command target; `terminal_id` is metadata only.
     var herdrTerminal: HerdrTerminal {
+        herdrTerminal(workspaceLabel: nil)
+    }
+
+    func herdrTerminal(workspaceLabel: String?) -> HerdrTerminal {
         var labels = stateLabels ?? [:]
         if let resolvedAgentName, labels["agent"] == nil { labels["agent"] = resolvedAgentName }
         if let terminalID { labels["herdr.terminal_id"] = terminalID }
         if let workspaceID { labels["herdr.workspace_id"] = workspaceID }
+        if let workspaceLabel, !workspaceLabel.isEmpty { labels["herdr.workspace_label"] = workspaceLabel }
         if let tabID { labels["herdr.tab_id"] = tabID }
         if let stateChangeSeq { labels["herdr.state_change_seq"] = String(stateChangeSeq) }
         if let focused { labels["herdr.focused"] = String(focused) }
@@ -130,6 +190,10 @@ struct HerdrCLIAgent: Codable, Equatable, Sendable {
             )
         }
 
+        let resolvedTitle = [title, terminalTitleStripped, terminalTitle, name]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+
         return HerdrTerminal(
             address: paneID,
             argv: nil,
@@ -143,7 +207,7 @@ struct HerdrCLIAgent: Codable, Equatable, Sendable {
             reported: nil,
             state: "live",
             status: programStatus,
-            title: title ?? terminalTitleStripped ?? terminalTitle,
+            title: resolvedTitle,
             turn: nil
         )
     }

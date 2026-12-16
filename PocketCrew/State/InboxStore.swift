@@ -34,6 +34,9 @@ final class InboxStore: ObservableObject {
     @Published private(set) var activeProfile: HostProfile?
     @Published private(set) var connectionState: ConnectionState = .preview
     @Published private(set) var isRefreshing = false
+    @Published private(set) var isReconnecting = false
+    @Published private(set) var lastRefreshError: String?
+    @Published private(set) var lastSyncedAt: Date?
     @Published var pendingHostKeyApproval: PendingHostKeyApproval?
     @Published var pendingForceSend: PendingForceSend?
     @Published var activeRemoteScreen: RemoteScreenSession?
@@ -68,6 +71,22 @@ final class InboxStore: ObservableObject {
         liveConnection != nil
     }
 
+    var supportsInteractiveKeys: Bool {
+        liveConnection?.supportsInteractiveKeys ?? false
+    }
+
+    var supportsFocusAgent: Bool {
+        liveConnection?.supportsFocusAgent ?? false
+    }
+
+    var activeBackendTitle: String {
+        guard let liveConnection else { return "本机预览" }
+        switch liveConnection.profile.integrationMode {
+        case .herdrCLI: return "Herdr CLI"
+        case .herdrCore: return "Herdr Core"
+        }
+    }
+
     var canOpenRemoteScreen: Bool {
         if let activeProfile, activeProfile.remoteScreen.isEnabled {
             switch activeProfile.remoteScreen.mode {
@@ -100,26 +119,12 @@ final class InboxStore: ObservableObject {
     func connect(to profile: HostProfile) async {
         await disconnectInternal(keepPreviewData: false)
         activeProfile = profile
+        lastRefreshError = nil
         await profileStore.setActiveProfileID(profile.id)
         connectionState = .connecting(hostName: profile.name)
 
         do {
-            let credential = try await credentialStore.load(id: profile.credentialID)
-            let connection: any LiveAgentConnection
-            switch profile.integrationMode {
-            case .herdrCLI:
-                connection = try await LiveHerdrCLIConnection.connect(
-                    profile: profile,
-                    credential: credential,
-                    profileStore: profileStore
-                )
-            case .herdrCore:
-                connection = try await LiveHerdrConnection.connect(
-                    profile: profile,
-                    credential: credential,
-                    profileStore: profileStore
-                )
-            }
+            let connection = try await establishLiveConnection(for: profile)
             liveConnection = connection
             connectionState = .connected(
                 hostName: profile.name,
@@ -127,7 +132,7 @@ final class InboxStore: ObservableObject {
                 serverVersion: connection.serverVersion
             )
             await loadSavedProfiles()
-            await refreshSessions()
+            await refreshSessions(silent: false)
         } catch let sshError as SSHSessionError {
             if case .hostKeyApprovalRequired(_, let fingerprint) = sshError {
                 connectionState = .preview
@@ -139,6 +144,59 @@ final class InboxStore: ObservableObject {
         } catch {
             connectionState = .failed(hostName: profile.name, message: error.localizedDescription)
             notice = "连接 \(profile.name) 失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// Reconnects to the active profile if SSH dropped (e.g., after iOS background suspension or network switch).
+    func reconnectActiveHostIfNeeded() async {
+        guard let profile = activeProfile, !isReconnecting else { return }
+        if let liveConnection, await liveConnection.isTransportActive {
+            return
+        }
+        guard case .connected = connectionState else { return }
+
+        isReconnecting = true
+        defer { isReconnecting = false }
+
+        do {
+            let newConnection = try await establishLiveConnection(for: profile)
+            let oldConnection = liveConnection
+            liveConnection = newConnection
+            if let oldConnection {
+                await oldConnection.close()
+            }
+            connectionState = .connected(
+                hostName: profile.name,
+                serverName: newConnection.serverName,
+                serverVersion: newConnection.serverVersion
+            )
+            lastRefreshError = nil
+        } catch {
+            lastRefreshError = "SSH 重连失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// Attempts a manual reconnect from a failed or live state.
+    func reconnectActiveHost() async {
+        guard let profile = activeProfile else { return }
+        await connect(to: profile)
+    }
+
+    private func establishLiveConnection(for profile: HostProfile) async throws -> any LiveAgentConnection {
+        let credential = try await credentialStore.load(id: profile.credentialID)
+        switch profile.integrationMode {
+        case .herdrCLI:
+            return try await LiveHerdrCLIConnection.connect(
+                profile: profile,
+                credential: credential,
+                profileStore: profileStore
+            )
+        case .herdrCore:
+            return try await LiveHerdrConnection.connect(
+                profile: profile,
+                credential: credential,
+                profileStore: profileStore
+            )
         }
     }
 
@@ -169,33 +227,67 @@ final class InboxStore: ObservableObject {
         await disconnectInternal(keepPreviewData: true)
     }
 
-    func refreshSessions() async {
-        guard let liveConnection, !isRefreshing else { return }
+    func refreshSessions(silent: Bool = false) async {
+        guard !isRefreshing else { return }
+        if liveConnection == nil {
+            await reconnectActiveHostIfNeeded()
+        } else if let liveConnection, !(await liveConnection.isTransportActive) {
+            await reconnectActiveHostIfNeeded()
+        }
+        guard let liveConnection else { return }
         isRefreshing = true
         defer { isRefreshing = false }
 
         do {
             let list = try await liveConnection.listTerminals(includeFinished: false)
-            let existingByAddress: [String: AgentSession] = Dictionary(
-                uniqueKeysWithValues: sessions.compactMap { session in
-                    guard let addr = session.terminalAddress else { return nil }
-                    return (addr, session)
-                }
-            )
-            sessions = list.terminals.map { terminal in
-                AgentSession.from(
-                    terminal: terminal,
-                    computerName: liveConnection.profile.name,
-                    hostProfileID: liveConnection.profile.id,
-                    existing: existingByAddress[terminal.address]
-                )
-            }
+            applyTerminalList(list, from: liveConnection)
+            lastRefreshError = nil
+            lastSyncedAt = .now
         } catch {
-            notice = "刷新会话列表失败：\(error.localizedDescription)"
+            if Self.isDisconnectError(error) {
+                await reconnectActiveHostIfNeeded()
+                if let reconnected = self.liveConnection {
+                    do {
+                        let list = try await reconnected.listTerminals(includeFinished: false)
+                        applyTerminalList(list, from: reconnected)
+                        lastRefreshError = nil
+                        lastSyncedAt = .now
+                        return
+                    } catch {
+                        lastRefreshError = error.localizedDescription
+                        if !silent {
+                            notice = "刷新会话列表失败：\(error.localizedDescription)"
+                        }
+                        return
+                    }
+                }
+            }
+            lastRefreshError = error.localizedDescription
+            if !silent {
+                notice = "刷新会话列表失败：\(error.localizedDescription)"
+            }
         }
     }
 
-    func refreshTerminalOutput(for id: UUID, lines: Int = 200) async {
+    private func applyTerminalList(_ list: HerdrTerminalListResult, from connection: any LiveAgentConnection) {
+        let existingByAddress: [String: AgentSession] = Dictionary(
+            uniqueKeysWithValues: sessions.compactMap { session in
+                guard let addr = session.terminalAddress else { return nil }
+                return (addr, session)
+            }
+        )
+        sessions = list.terminals.map { terminal in
+            AgentSession.from(
+                terminal: terminal,
+                computerName: connection.profile.name,
+                hostProfileID: connection.profile.id,
+                existing: existingByAddress[terminal.address]
+            )
+        }
+    }
+
+    func refreshTerminalOutput(for id: UUID, lines: Int = 200, silent: Bool = false) async {
+        await reconnectActiveHostIfNeeded()
         guard let liveConnection,
               let index = sessions.firstIndex(where: { $0.id == id }),
               let address = sessions[index].terminalAddress else {
@@ -205,14 +297,61 @@ final class InboxStore: ObservableObject {
         do {
             let result = try await liveConnection.readTerminal(address, historyLines: lines)
             let trimmed = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            sessions[index].terminalText = trimmed.isEmpty ? "（终端暂无可显示文本）" : result.text
-            sessions[index].updatedAt = .now
+            if let currentIndex = sessions.firstIndex(where: { $0.id == id }) {
+                sessions[currentIndex].terminalText = trimmed.isEmpty ? "（终端暂无可显示文本）" : result.text
+                sessions[currentIndex].updatedAt = .now
+            }
+            lastRefreshError = nil
+            lastSyncedAt = .now
         } catch {
-            notice = "读取终端输出失败：\(error.localizedDescription)"
+            lastRefreshError = error.localizedDescription
+            if !silent {
+                notice = "读取终端输出失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    func sendKeys(_ keys: [AgentLogicalKey], to id: UUID) async {
+        await reconnectActiveHostIfNeeded()
+        guard let liveConnection,
+              let session = session(id: id),
+              let address = session.terminalAddress else {
+            return
+        }
+
+        do {
+            try await liveConnection.sendKeys(keys, to: address)
+            let keyLabel = keys.map(\.label).joined(separator: " ")
+            if let currentIndex = sessions.firstIndex(where: { $0.id == id }) {
+                sessions[currentIndex].timeline.append(
+                    TimelineEntry(kind: .system, text: "已向 \(address) 发送按键：\(keyLabel)", date: .now)
+                )
+            }
+            await refreshTerminalOutput(for: id, silent: true)
+            await refreshSessions(silent: true)
+        } catch {
+            notice = "发送按键失败：\(error.localizedDescription)"
+        }
+    }
+
+    func focusSession(id: UUID) async {
+        await reconnectActiveHostIfNeeded()
+        guard let liveConnection,
+              let session = session(id: id),
+              let address = session.terminalAddress else {
+            return
+        }
+
+        do {
+            try await liveConnection.focusTerminal(address)
+            notice = "已在电脑上的 Herdr 中聚焦到 \(address)。"
+        } catch {
+            notice = "聚焦 Agent 失败：\(error.localizedDescription)"
         }
     }
 
     func interruptSession(id: UUID) async {
+        await reconnectActiveHostIfNeeded()
         guard let liveConnection,
               let session = session(id: id),
               let address = session.terminalAddress else {
@@ -222,13 +361,16 @@ final class InboxStore: ObservableObject {
         do {
             try await liveConnection.interruptTerminal(address)
             notice = "已向终端 \(address) 发送中断信号（Ctrl+C）。"
-            await refreshSessions()
+            await refreshSessions(silent: true)
         } catch {
             notice = "发送中断信号失败：\(error.localizedDescription)"
         }
     }
 
     func send(_ text: String, to id: UUID, force: Bool = false) async {
+        if isLive {
+            await reconnectActiveHostIfNeeded()
+        }
         guard let index = sessions.firstIndex(where: { $0.id == id }) else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -254,9 +396,9 @@ final class InboxStore: ObservableObject {
                         )
                     }
                 }
-                notice = receipt.summary
                 if receipt.reportedStatus == nil {
-                    await refreshSessions()
+                    await refreshSessions(silent: true)
+                    await refreshTerminalOutput(for: id, silent: true)
                 }
             } else {
                 notice = receipt.summary
@@ -359,9 +501,23 @@ final class InboxStore: ObservableObject {
             await liveConnection.close()
             self.liveConnection = nil
         }
+        lastRefreshError = nil
+        lastSyncedAt = nil
         connectionState = .preview
         if keepPreviewData {
             sessions = AgentSession.sampleData()
         }
+    }
+
+    private static func isDisconnectError(_ error: Error) -> Bool {
+        if let sshError = error as? SSHSessionError {
+            switch sshError {
+            case .disconnected, .channelCreationFailed:
+                return true
+            default:
+                return false
+            }
+        }
+        return false
     }
 }

@@ -2,6 +2,49 @@ import XCTest
 @testable import PocketCrew
 
 final class HerdrCoreMappingTests: XCTestCase {
+    func testPreservesExistingTimestampWhenStatusUnchanged() {
+        let originalDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let hostID = UUID()
+        let terminal = HerdrTerminal(
+            address: "w2:p2",
+            argv: nil,
+            cwd: "/Users/alice/Documents/GitHub/pocket",
+            createdMilliseconds: nil,
+            finishedMilliseconds: nil,
+            statusMilliseconds: nil,
+            foreground: nil,
+            labels: ["agent": "agy", "herdr.workspace_label": "pocket"],
+            name: nil,
+            reported: nil,
+            state: "live",
+            status: HerdrProgramStatus(state: "working", title: nil, app: "agy", msg: nil, kind: nil, progress: nil),
+            title: "agy-fcd3aa60",
+            turn: nil
+        )
+        let existing = AgentSession(
+            title: "agy-fcd3aa60",
+            repository: "pocket",
+            branch: "w2:p2",
+            agent: "Antigravity",
+            model: "pocket",
+            computer: "Mac",
+            status: .running,
+            rawStatusWord: "working",
+            summary: "运行中",
+            updatedAt: originalDate,
+            timeline: [],
+            terminalText: "existing output",
+            terminalAddress: "w2:p2",
+            hostProfileID: hostID,
+            isLiveSession: true
+        )
+
+        let refreshed = AgentSession.from(terminal: terminal, computerName: "Mac", hostProfileID: hostID, existing: existing)
+        XCTAssertEqual(refreshed.updatedAt, originalDate)
+        XCTAssertEqual(refreshed.terminalText, "existing output")
+        XCTAssertEqual(refreshed.agent, "Antigravity")
+    }
+
     func testUnknownAgentStateIsNotReportedAsRunning() {
         XCTAssertEqual(AgentStatus.fromHerdr(programState: "unknown", terminalState: "live"), .unknown)
         XCTAssertEqual(AgentStatus.fromHerdr(programState: "future_state", terminalState: "live"), .unknown)

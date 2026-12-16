@@ -69,7 +69,7 @@ struct InboxView: View {
                 .padding(.bottom, 108)
             }
             .refreshable {
-                await inbox.refreshSessions()
+                await inbox.refreshSessions(silent: false)
             }
             .background {
                 ZStack(alignment: .top) {
@@ -118,6 +118,9 @@ struct InboxView: View {
             }
             .task(id: scenePhase) {
                 guard scenePhase == .active else { return }
+                if inbox.isLive {
+                    await inbox.refreshSessions(silent: true)
+                }
                 while !Task.isCancelled {
                     do {
                         try await Task.sleep(for: .seconds(10))
@@ -126,7 +129,7 @@ struct InboxView: View {
                     }
                     if Task.isCancelled { return }
                     if inbox.isLive {
-                        await inbox.refreshSessions()
+                        await inbox.refreshSessions(silent: true)
                     }
                 }
             }
@@ -185,7 +188,7 @@ struct InboxView: View {
                     .tracking(-0.8)
                     .foregroundStyle(PocketPalette.ink)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("连接 Herdr Core · 手机上继续 Agent 对话与任务")
+                Text("连接电脑上的 Herdr · 手机上继续 Agent 对话、处理审批与按需接管屏幕")
                     .font(.subheadline)
                     .foregroundStyle(PocketPalette.muted)
             }
@@ -294,7 +297,7 @@ struct InboxView: View {
                 Spacer()
                 if inbox.isLive {
                     Button {
-                        Task { await inbox.refreshSessions() }
+                        Task { await inbox.refreshSessions(silent: false) }
                     } label: {
                         Group {
                             if inbox.isRefreshing {
@@ -375,9 +378,9 @@ struct InboxView: View {
         LazyVStack(spacing: layout == .cards ? 14 : 9) {
             if visibleSessions.isEmpty {
                 ContentUnavailableView(
-                    inbox.isLive ? "电脑上暂无活跃终端" : "这里还没有会话",
+                    inbox.isLive ? "电脑上暂无活跃 Agent" : "这里还没有会话",
                     systemImage: "tray",
-                    description: Text(inbox.isLive ? "下拉可刷新 Herdr Core 会话，或打开远程屏幕查看桌面。" : "试试其他筛选条件或搜索词。")
+                    description: Text(inbox.isLive ? "下拉可刷新 Herdr 会话，或点击下方「屏幕」查看电脑桌面。" : "试试其他筛选条件或搜索词。")
                 )
                 .padding(.top, 22)
             } else {
@@ -409,7 +412,7 @@ struct InboxView: View {
                             Text("预览模式")
                                 .font(.caption.weight(.bold))
                                 .foregroundStyle(PocketPalette.ink)
-                            Text(inbox.savedProfiles.isEmpty ? "点击添加电脑，通过 Tailscale SSH 连接" : "已保存 \(inbox.savedProfiles.count) 台电脑 · 点击选择连接")
+                            Text(inbox.savedProfiles.isEmpty ? "点击添加电脑，通过局域网或 Tailscale SSH 连接" : "已保存 \(inbox.savedProfiles.count) 台电脑 · 点击选择连接")
                                 .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(PocketPalette.muted)
                                 .lineLimit(1)
@@ -429,7 +432,7 @@ struct InboxView: View {
                     Text("正在连接 \(hostName)…")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(PocketPalette.ink)
-                    Text("正在进行 SSH 握手与 Herdr Core 协商")
+                    Text("正在进行 SSH 握手与 Herdr 状态同步")
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(PocketPalette.muted)
                         .lineLimit(1)
@@ -438,17 +441,24 @@ struct InboxView: View {
 
             case .connected(let hostName, let serverName, let serverVersion):
                 Circle()
-                    .fill(PocketPalette.accent)
+                    .fill(inbox.lastRefreshError == nil ? PocketPalette.accent : PocketPalette.amber)
                     .frame(width: 9, height: 9)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("已连接 \(hostName)")
+                    Text(inbox.isReconnecting ? "正在重连 \(hostName)…" : "已连接 \(hostName)")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(PocketPalette.ink)
                         .lineLimit(1)
-                    Text("Herdr \(serverVersion) · \(serverName)")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(PocketPalette.muted)
-                        .lineLimit(1)
+                    if let refreshErr = inbox.lastRefreshError {
+                        Text("同步异常 · \(refreshErr)")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(PocketPalette.amber)
+                            .lineLimit(1)
+                    } else {
+                        Text("\(serverName) \(serverVersion)")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(PocketPalette.muted)
+                            .lineLimit(1)
+                    }
                 }
                 Spacer(minLength: 2)
                 if inbox.canOpenRemoteScreen {
@@ -475,29 +485,42 @@ struct InboxView: View {
                 .accessibilityLabel("连接设置")
 
             case .failed(let hostName, _):
-                Button {
-                    showingConnectionSetup = true
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 15))
-                            .foregroundStyle(PocketPalette.amber)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("连接 \(hostName) 失败")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(PocketPalette.ink)
-                            Text("点击检查 Tailscale / SSH 配置并重试")
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(PocketPalette.muted)
-                                .lineLimit(1)
+                HStack(spacing: 10) {
+                    Button {
+                        showingConnectionSetup = true
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 15))
+                                .foregroundStyle(PocketPalette.amber)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("连接 \(hostName) 失败")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(PocketPalette.ink)
+                                Text("点击检查 SSH 配置或点右侧重试")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(PocketPalette.muted)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 2)
                         }
-                        Spacer(minLength: 2)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(PocketPalette.amber)
+                    }
+                    .buttonStyle(.plain)
+
+                    if inbox.activeProfile != nil {
+                        Button {
+                            Task { await inbox.reconnectActiveHost() }
+                        } label: {
+                            Text("重试")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(PocketPalette.amber, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
-                .buttonStyle(.plain)
             }
         }
         .padding(.horizontal, 16)
@@ -640,9 +663,19 @@ private struct SessionCard: View {
 
 struct AgentMark: View {
     let agent: String
-    private var isClaude: Bool { agent.localizedCaseInsensitiveContains("claude") }
-    private var symbol: String { isClaude ? "sparkle" : "chevron.left.forwardslash.chevron.right" }
-    private var color: Color { isClaude ? PocketPalette.violet : PocketPalette.accent }
+    private var lower: String { agent.lowercased() }
+    private var isClaude: Bool { lower.contains("claude") }
+    private var isAntigravity: Bool { lower == "agy" || lower.contains("antigravity") }
+    private var symbol: String {
+        if isClaude { return "sparkle" }
+        if isAntigravity { return "atom" }
+        return "chevron.left.forwardslash.chevron.right"
+    }
+    private var color: Color {
+        if isClaude { return PocketPalette.violet }
+        if isAntigravity { return PocketPalette.amber }
+        return PocketPalette.accent
+    }
 
     var body: some View {
         Image(systemName: symbol)

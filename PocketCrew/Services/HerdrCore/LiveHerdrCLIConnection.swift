@@ -42,8 +42,10 @@ final class LiveHerdrCLIConnection: LiveAgentConnection {
         self.sshManager = sshManager
     }
 
-    var displayName: String { "\(profile.name) · Herdr" }
+    var displayName: String { "\(profile.name) · Herdr CLI" }
     var isLive: Bool { true }
+    var supportsInteractiveKeys: Bool { true }
+    var supportsFocusAgent: Bool { true }
 
     static func connect(
         profile: HostProfile,
@@ -99,6 +101,15 @@ final class LiveHerdrCLIConnection: LiveAgentConnection {
 
     func interruptTerminal(_ address: String) async throws {
         _ = try await execute(["agent", "send-keys", address, "ctrl+c"])
+    }
+
+    func sendKeys(_ keys: [AgentLogicalKey], to address: String) async throws {
+        guard !keys.isEmpty else { return }
+        _ = try await execute(["agent", "send-keys", address] + keys.map(\.rawValue))
+    }
+
+    func focusTerminal(_ address: String) async throws {
+        _ = try await execute(["agent", "focus", address])
     }
 
     func send(_ message: String, to session: AgentSession, force: Bool) async throws -> SendDeliveryReceipt {
@@ -212,6 +223,10 @@ final class LiveHerdrCLIConnection: LiveAgentConnection {
             await stream.close()
             throw error
         }
+    }
+
+    var isTransportActive: Bool {
+        get async { await sshManager.isActive }
     }
 
     private static func isBlockedResponse(_ message: String) -> Bool {

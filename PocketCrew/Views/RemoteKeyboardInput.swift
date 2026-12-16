@@ -9,11 +9,14 @@ struct RemoteKeyboardInput: UIViewRepresentable {
     let onReturn: () -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onText: onText, onBackspace: onBackspace, onReturn: onReturn)
+        Coordinator(isActive: $isActive, onText: onText, onBackspace: onBackspace, onReturn: onReturn)
     }
 
     func makeUIView(context: Context) -> UITextField {
-        let textField = UITextField(frame: .zero)
+        let textField = BackspaceAwareTextField(frame: .zero)
+        textField.onDeleteBackwardWhenEmpty = { [weak coordinator = context.coordinator] in
+            coordinator?.onBackspace()
+        }
         textField.delegate = context.coordinator
         textField.keyboardType = .default
         textField.autocapitalizationType = .none
@@ -45,19 +48,42 @@ struct RemoteKeyboardInput: UIViewRepresentable {
         }
     }
 
+    final class BackspaceAwareTextField: UITextField {
+        var onDeleteBackwardWhenEmpty: (() -> Void)?
+
+        override func deleteBackward() {
+            let hadText = !(text?.isEmpty ?? true) || markedTextRange != nil
+            super.deleteBackward()
+            if !hadText {
+                onDeleteBackwardWhenEmpty?()
+            }
+        }
+    }
+
     final class Coordinator: NSObject, UITextFieldDelegate {
+        @Binding var isActive: Bool
         var onText: (String) -> Void
         var onBackspace: () -> Void
         var onReturn: () -> Void
 
         init(
+            isActive: Binding<Bool>,
             onText: @escaping (String) -> Void,
             onBackspace: @escaping () -> Void,
             onReturn: @escaping () -> Void
         ) {
+            self._isActive = isActive
             self.onText = onText
             self.onBackspace = onBackspace
             self.onReturn = onReturn
+        }
+
+        func textFieldDidEndEditing(_ textField: UITextField) {
+            if isActive {
+                DispatchQueue.main.async {
+                    self.isActive = false
+                }
+            }
         }
 
         func textFieldDidChangeSelection(_ textField: UITextField) {
@@ -69,22 +95,6 @@ struct RemoteKeyboardInput: UIViewRepresentable {
 
             onText(committedText)
             textField.text = ""
-        }
-
-        func textField(
-            _ textField: UITextField,
-            shouldChangeCharactersIn range: NSRange,
-            replacementString string: String
-        ) -> Bool {
-            guard string.isEmpty,
-                  textField.markedTextRange == nil,
-                  let currentText = textField.text,
-                  currentText.isEmpty else {
-                return true
-            }
-
-            onBackspace()
-            return false
         }
 
         func textFieldShouldReturn(_ textField: UITextField) -> Bool {

@@ -70,6 +70,81 @@ final class HerdrCLIProtocolTests: XCTestCase {
         XCTAssertEqual(session.status, .completed)
     }
 
+    func testDecodesRealHerdr095SessionSnapshotEnvelope() throws {
+        let json = Data("""
+        {
+          "id": "cli:api:snapshot",
+          "result": {
+            "type": "session_snapshot",
+            "snapshot": {
+              "version": "0.9.5",
+              "protocol": 22,
+              "focused_workspace_id": "w2",
+              "workspaces": [
+                {"workspace_id": "w1", "label": "~", "number": 1, "agent_status": "blocked", "focused": false},
+                {"workspace_id": "w2", "label": "pocket", "number": 2, "agent_status": "working", "focused": true}
+              ],
+              "agents": [
+                {
+                  "agent": "codex",
+                  "agent_status": "done",
+                  "cwd": "/Users/alice/Documents/GitHub/pocket",
+                  "foreground_cwd": "/Users/alice/Documents/GitHub/pocket",
+                  "focused": false,
+                  "interactive_ready": true,
+                  "name": "codex-38367e78",
+                  "pane_id": "w2:p1",
+                  "state_change_seq": 197,
+                  "tab_id": "w2:t1",
+                  "terminal_id": "term_662bf3326f287c",
+                  "terminal_title": "拉取并开发 Liquid Glass 手机端 | pocket",
+                  "terminal_title_stripped": "拉取并开发 Liquid Glass 手机端 | pocket",
+                  "workspace_id": "w2"
+                },
+                {
+                  "agent": "agy",
+                  "agent_status": "blocked",
+                  "cwd": "/Users/alice",
+                  "foreground_cwd": "/Users/alice",
+                  "focused": false,
+                  "interactive_ready": true,
+                  "name": "agy-5b819b17",
+                  "pane_id": "w1:pH",
+                  "state_change_seq": 215,
+                  "tab_id": "w1:tH",
+                  "terminal_id": "term_662c6c32ec86910",
+                  "workspace_id": "w1"
+                }
+              ]
+            }
+          }
+        }
+        """.utf8)
+
+        let snapshot = try HerdrCLISnapshot.decode(data: json)
+        XCTAssertEqual(snapshot.version, "0.9.5")
+        XCTAssertEqual(snapshot.protocolVersion, 22)
+        XCTAssertEqual(snapshot.workspaces.count, 2)
+        XCTAssertEqual(snapshot.agents.count, 2)
+
+        let terminals = snapshot.terminals
+        XCTAssertEqual(terminals.map(\.address), ["w2:p1", "w1:pH"])
+        XCTAssertEqual(terminals[0].labels?["herdr.workspace_label"], "pocket")
+        XCTAssertEqual(terminals[1].title, "agy-5b819b17")
+
+        let hostID = UUID()
+        let codexSession = AgentSession.from(terminal: terminals[0], computerName: "Mac", hostProfileID: hostID)
+        XCTAssertEqual(codexSession.agent, "Codex")
+        XCTAssertEqual(codexSession.repository, "pocket")
+        XCTAssertEqual(codexSession.model, "pocket")
+        XCTAssertEqual(codexSession.status, .completed)
+
+        let agySession = AgentSession.from(terminal: terminals[1], computerName: "Mac", hostProfileID: hostID)
+        XCTAssertEqual(agySession.agent, "Antigravity")
+        XCTAssertEqual(agySession.title, "agy-5b819b17")
+        XCTAssertEqual(agySession.status, .needsYou)
+    }
+
     func testDecodesResultEnvelopeAndAcceptsOptionalAgentFields() throws {
         let json = Data(#"{"result":{"protocol":22,"agents":[{"pane_id":"p1"}]}}"#.utf8)
 
@@ -118,6 +193,21 @@ final class HerdrCLIProtocolTests: XCTestCase {
             command,
             "& 'C:\\Program Files\\Herdr\\herdr.exe' 'agent' 'prompt' 'pane''7' '请执行 $HOME `whoami`，然后回复 \"完成\"'"
         )
+    }
+
+    func testSendKeysCommandUsesLogicalKeyNames() {
+        let command = HerdrCLICommandBuilder.command(
+            arguments: ["agent", "send-keys", "w2:p1", AgentLogicalKey.enter.rawValue, AgentLogicalKey.escape.rawValue],
+            shell: .posix
+        )
+        XCTAssertEqual(command, "'herdr' 'agent' 'send-keys' 'w2:p1' 'enter' 'esc'")
+
+        let psCommand = HerdrCLICommandBuilder.command(
+            executable: "herdr.exe",
+            arguments: ["agent", "focus", "w2:p1"],
+            shell: .powerShell
+        )
+        XCTAssertEqual(psCommand, "& 'herdr.exe' 'agent' 'focus' 'w2:p1'")
     }
 
     func testNULByteProducesSafeFailingCommand() {

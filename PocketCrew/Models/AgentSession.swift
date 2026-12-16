@@ -112,7 +112,9 @@ struct AgentSession: Identifiable {
         hostProfileID: UUID,
         existing: AgentSession? = nil
     ) -> AgentSession {
-        let workspaceName = extractWorkspaceName(from: terminal.cwd) ?? terminal.address
+        let workspaceName = extractWorkspaceName(from: terminal.cwd)
+            ?? terminal.labels?["herdr.workspace_label"]
+            ?? terminal.address
         let agentName = resolveAgentName(from: terminal)
         let mappedStatus = AgentStatus.fromHerdr(
             programState: terminal.status?.state,
@@ -120,7 +122,7 @@ struct AgentSession: Identifiable {
         )
         let title = resolveTitle(from: terminal, fallback: workspaceName)
         let summary = resolveSummary(from: terminal, status: mappedStatus)
-        let updatedAt = resolveUpdatedDate(from: terminal)
+        let updatedAt = resolveUpdatedDate(from: terminal, existing: existing, mappedStatus: mappedStatus)
 
         var timeline = existing?.timeline ?? [
             TimelineEntry(
@@ -137,6 +139,10 @@ struct AgentSession: Identifiable {
         }
 
         let terminalText = existing?.terminalText ?? "点击右上角刷新，或打开终端查看 \(terminal.address) 的实时输出。"
+        let modelLabel = terminal.labels?["alma.session.by"]
+            ?? terminal.status?.kind
+            ?? terminal.labels?["herdr.workspace_label"]
+            ?? terminal.state
 
         return AgentSession(
             id: existing?.id ?? deterministicUUID(hostID: hostProfileID, address: terminal.address),
@@ -144,7 +150,7 @@ struct AgentSession: Identifiable {
             repository: workspaceName,
             branch: terminal.address,
             agent: agentName,
-            model: terminal.labels?["alma.session.by"] ?? terminal.status?.kind ?? terminal.state,
+            model: modelLabel,
             computer: computerName,
             status: mappedStatus,
             rawStatusWord: terminal.status?.state,
@@ -188,7 +194,12 @@ struct AgentSession: Identifiable {
         let lower = raw.lowercased()
         if lower.contains("claude") { return "Claude Code" }
         if lower.contains("codex") { return "Codex" }
-        if lower.contains("antigravity") { return "Antigravity" }
+        if lower == "agy" || lower.contains("antigravity") { return "Antigravity" }
+        if lower == "gemini" { return "Gemini CLI" }
+        if lower == "opencode" { return "OpenCode" }
+        if lower == "cursor" { return "Cursor" }
+        if lower == "amp" { return "Amp" }
+        if lower == "grok" { return "Grok" }
         return raw
     }
 
@@ -217,9 +228,12 @@ struct AgentSession: Identifiable {
         }
         if let raw = terminal.status?.state, !raw.isEmpty {
             if let turn = terminal.turn {
-                return "程序状态：\(raw)（轮次 \(turn)）"
+                return "状态：\(status.rawValue)（\(raw) · 轮次 \(turn)）"
             }
-            return "程序状态：\(raw)"
+            if let cwd = terminal.cwd, !cwd.isEmpty {
+                return "\(status.rawValue)（\(raw)）· \(cwd)"
+            }
+            return "状态：\(status.rawValue)（\(raw)）"
         }
         if let cwd = terminal.cwd, !cwd.isEmpty {
             return cwd
@@ -227,9 +241,18 @@ struct AgentSession: Identifiable {
         return status.rawValue
     }
 
-    private static func resolveUpdatedDate(from terminal: HerdrTerminal) -> Date {
+    private static func resolveUpdatedDate(
+        from terminal: HerdrTerminal,
+        existing: AgentSession?,
+        mappedStatus: AgentStatus
+    ) -> Date {
         if let ms = terminal.statusMilliseconds ?? terminal.finishedMilliseconds ?? terminal.createdMilliseconds {
             return Date(timeIntervalSince1970: Double(ms) / 1000.0)
+        }
+        if let existing,
+           existing.rawStatusWord == terminal.status?.state,
+           existing.status == mappedStatus {
+            return existing.updatedAt
         }
         return .now
     }
