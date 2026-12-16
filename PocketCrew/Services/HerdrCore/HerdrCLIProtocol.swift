@@ -367,7 +367,10 @@ enum HerdrCLICommandBuilder {
 
         switch shell {
         case .posix:
-            return values.map(quotePOSIX).joined(separator: " ")
+            // macOS/Linux non-interactive SSH exec often has minimal PATH (/usr/bin:/bin),
+            // missing ~/.local/bin, /opt/homebrew/bin, and /usr/local/bin.
+            let pathBootstrap = "PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\" "
+            return pathBootstrap + values.map(quotePOSIX).joined(separator: " ")
         case .powerShell:
             return "& " + values.map(quotePowerShell).joined(separator: " ")
         }

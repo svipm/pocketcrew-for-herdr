@@ -392,6 +392,7 @@ private final class SSHExecStreamHandler: ChannelInboundHandler {
     private var execStartedPromise: EventLoopPromise<Void>?
     private var stderrBytes = Data()
     private let maxStderrBytes = 4096
+    private var exitStatusCode: Int?
     private var finished = false
 
     init(
@@ -429,14 +430,14 @@ private final class SSHExecStreamHandler: ChannelInboundHandler {
             finishStream(throwing: error)
             context.close(promise: nil)
         case let status as SSHChannelRequestEvent.ExitStatus:
-            if status.exitStatus != 0 {
-                let stderr = String(data: stderrBytes, encoding: .utf8) ?? ""
-                let error = SSHSessionError.remoteCommandExited(code: status.exitStatus, stderr: stderr)
-                failStartupIfNeeded(error)
-                finishStream(throwing: error)
-            } else {
-                finishStream(throwing: nil)
+            // Record the exit status but wait for remote EOF / channelInactive so
+            // trailing stdout/stderr packets are not truncated before finishing.
+            exitStatusCode = status.exitStatus
+        case let channelEvent as ChannelEvent:
+            if case .inputClosed = channelEvent {
+                completeFromExitStatus()
             }
+            context.fireUserInboundEventTriggered(event)
         default:
             context.fireUserInboundEventTriggered(event)
         }
@@ -470,6 +471,23 @@ private final class SSHExecStreamHandler: ChannelInboundHandler {
     }
 
     func channelInactive(context: ChannelHandlerContext) {
+        completeFromExitStatus()
+        context.fireChannelInactive()
+    }
+
+    private func completeFromExitStatus() {
+        if let code = exitStatusCode {
+            if code != 0 {
+                let stderr = String(data: stderrBytes, encoding: .utf8) ?? ""
+                let error = SSHSessionError.remoteCommandExited(code: code, stderr: stderr)
+                failStartupIfNeeded(error)
+                finishStream(throwing: error)
+            } else {
+                finishStream(throwing: nil)
+            }
+            return
+        }
+
         let stderr = String(data: stderrBytes, encoding: .utf8) ?? ""
         if !stderr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let error = SSHSessionError.remoteCommandExited(code: -1, stderr: stderr)
@@ -479,7 +497,6 @@ private final class SSHExecStreamHandler: ChannelInboundHandler {
             failStartupIfNeeded(SSHSessionError.disconnected)
             finishStream(throwing: nil)
         }
-        context.fireChannelInactive()
     }
 
     private func failStartupIfNeeded(_ error: Error) {

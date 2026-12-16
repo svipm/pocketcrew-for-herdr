@@ -177,7 +177,7 @@ final class HerdrCLIProtocolTests: XCTestCase {
 
         XCTAssertEqual(
             command,
-            "'herdr' 'agent' 'prompt' 'pane'\\''7' '请执行 $HOME `whoami`，然后回复 \"完成\"'"
+            "PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\" 'herdr' 'agent' 'prompt' 'pane'\\''7' '请执行 $HOME `whoami`，然后回复 \"完成\"'"
         )
     }
 
@@ -274,7 +274,10 @@ final class HerdrCLIProtocolTests: XCTestCase {
             arguments: ["agent", "send-keys", "w2:p1", AgentLogicalKey.enter.rawValue, AgentLogicalKey.escape.rawValue],
             shell: .posix
         )
-        XCTAssertEqual(command, "'herdr' 'agent' 'send-keys' 'w2:p1' 'enter' 'esc'")
+        XCTAssertEqual(
+            command,
+            "PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\" 'herdr' 'agent' 'send-keys' 'w2:p1' 'enter' 'esc'"
+        )
 
         let psCommand = HerdrCLICommandBuilder.command(
             executable: "herdr.exe",
