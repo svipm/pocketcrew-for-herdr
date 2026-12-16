@@ -375,7 +375,7 @@ struct SessionDetailView: View {
                 .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .accessibilityLabel("发送消息")
             }
-            Text(inbox.isLive ? "SSH 直连 \(session.computer) · 通过 \(inbox.activeBackendTitle) 发送" : "预览模式 · 消息只保存在这台设备，不会发送到电脑")
+            Text(inbox.isLive ? "SSH 直连 \(session.computer) · 通过 \(inbox.activeBackendTitle) 发送" : "尚未连接到电脑")
                 .font(.caption2)
                 .foregroundStyle(PocketPalette.muted)
         }

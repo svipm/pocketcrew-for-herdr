@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-enum SSHCredential: Codable, Sendable {
+enum SSHCredential: Codable, Equatable, Sendable {
     case password(String)
     case privateKey(String)
 }

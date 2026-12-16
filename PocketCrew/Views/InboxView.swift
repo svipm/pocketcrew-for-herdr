@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 private enum InboxFilter: String, CaseIterable, Identifiable {
     case all = "全部"
@@ -34,6 +35,7 @@ struct InboxView: View {
     @State private var query = ""
     @State private var showingConnectionSetup = false
     @State private var showingLaunchAgent = false
+    @State private var showingQRScanner = false
     @State private var navigationPath: [UUID] = []
 
     private var visibleSessions: [AgentSession] {
@@ -118,6 +120,11 @@ struct InboxView: View {
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
             }
+            .sheet(isPresented: $showingQRScanner) {
+                QRCodeScannerSheet { scannedCode in
+                    Task { await inbox.pairAndConnect(from: scannedCode) }
+                }
+            }
             .fullScreenCover(item: $inbox.activeRemoteScreen) { screen in
                 RemoteDesktopView(session: screen) {
                     Task { await inbox.closeRemoteScreen() }
@@ -131,7 +138,7 @@ struct InboxView: View {
                 ConnectionSetupView()
             }
             .task {
-                await inbox.loadSavedProfiles()
+                await inbox.loadSavedProfiles(autoConnectIfPossible: true)
             }
             .task(id: scenePhase) {
                 guard scenePhase == .active else { return }
@@ -202,9 +209,20 @@ struct InboxView: View {
                 }
 
                 Button {
+                    showingQRScanner = true
+                } label: {
+                    Image(systemName: "qrcode.viewfinder")
+                        .font(.system(size: 16, weight: .semibold))
+                        .frame(width: 43, height: 43)
+                }
+                .buttonStyle(.glass)
+                .tint(PocketPalette.accent)
+                .accessibilityLabel("扫码一键配对电脑")
+
+                Button {
                     showingConnectionSetup = true
                 } label: {
-                    Image(systemName: inbox.savedProfiles.isEmpty ? "plus" : "desktopcomputer")
+                    Image(systemName: "desktopcomputer")
                         .font(.system(size: 16, weight: .semibold))
                         .frame(width: 43, height: 43)
                         .contentTransition(.symbolEffect(.replace))
@@ -444,11 +462,13 @@ struct InboxView: View {
 
     private var sessionList: some View {
         LazyVStack(spacing: layout == .cards ? 14 : 9) {
-            if visibleSessions.isEmpty {
+            if !inbox.isLive {
+                connectOnboardingCard
+            } else if visibleSessions.isEmpty {
                 ContentUnavailableView(
-                    inbox.isLive ? "电脑上暂无活跃 Agent" : "这里还没有会话",
+                    "电脑上暂无活跃 Agent",
                     systemImage: "tray",
-                    description: Text(inbox.isLive ? "下拉可刷新 Herdr 会话，或点击下方「屏幕」查看电脑桌面。" : "试试其他筛选条件或搜索词。")
+                    description: Text("点击右上角 + 可直接在电脑 Herdr 中启动新 Agent，下拉可刷新，或点下方「屏幕」查看电脑桌面。")
                 )
                 .padding(.top, 22)
             } else {
@@ -465,33 +485,151 @@ struct InboxView: View {
         .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: layout)
     }
 
+    private var connectOnboardingCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: "qrcode.viewfinder")
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundStyle(PocketPalette.accent)
+                    .frame(width: 42, height: 42)
+                    .background(PocketPalette.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("一键配对并连接电脑")
+                        .font(.headline)
+                        .foregroundStyle(PocketPalette.ink)
+                    Text("仅显示电脑 Herdr 的真实会话，无内置模拟数据")
+                        .font(.caption)
+                        .foregroundStyle(PocketPalette.muted)
+                }
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    showingQRScanner = true
+                } label: {
+                    Label("扫码一键连接", systemImage: "qrcode.viewfinder")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background(PocketPalette.accent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    pasteAndPairFromClipboard()
+                } label: {
+                    Label("粘贴配对码", systemImage: "doc.on.clipboard")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(PocketPalette.accent)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background(PocketPalette.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+
+            if !inbox.savedProfiles.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("已保存的电脑 · 点一下直接连")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(PocketPalette.muted)
+                    ForEach(inbox.savedProfiles) { profile in
+                        Button {
+                            Task { await inbox.connect(to: profile) }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "desktopcomputer")
+                                    .foregroundStyle(PocketPalette.accent)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(profile.name)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(PocketPalette.ink)
+                                    Text("\(profile.username)@\(profile.hostname):\(profile.port)")
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(PocketPalette.muted)
+                                }
+                                Spacer()
+                                Text("连接")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(PocketPalette.accent)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(PocketPalette.canvas, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            Button {
+                showingConnectionSetup = true
+            } label: {
+                HStack {
+                    Text("或手动填写 SSH / 远程屏幕配置")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(PocketPalette.muted)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(PocketPalette.muted)
+                }
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(18)
+        .background(.white.opacity(0.94), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(PocketPalette.line.opacity(0.8), lineWidth: 1)
+        }
+        .shadow(color: PocketPalette.ink.opacity(0.05), radius: 16, y: 6)
+    }
+
+    private func pasteAndPairFromClipboard() {
+        let raw = UIPasteboard.general.string ?? ""
+        Task { await inbox.pairAndConnect(from: raw) }
+    }
+
     private var bottomDock: some View {
         HStack(spacing: 11) {
             switch inbox.connectionState {
-            case .preview:
-                Button {
-                    showingConnectionSetup = true
-                } label: {
-                    HStack(spacing: 11) {
-                        Image(systemName: "iphone.and.arrow.forward")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(PocketPalette.accent)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("预览模式")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(PocketPalette.ink)
-                            Text(inbox.savedProfiles.isEmpty ? "点击添加电脑，通过局域网或 Tailscale SSH 连接" : "已保存 \(inbox.savedProfiles.count) 台电脑 · 点击选择连接")
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(PocketPalette.muted)
-                                .lineLimit(1)
+            case .disconnected:
+                HStack(spacing: 10) {
+                    Button {
+                        showingQRScanner = true
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "qrcode.viewfinder")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(PocketPalette.accent)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("尚未连接电脑")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(PocketPalette.ink)
+                                Text(inbox.savedProfiles.isEmpty ? "点此扫码或粘贴配对码一键连接" : "已保存 \(inbox.savedProfiles.count) 台电脑 · 点此扫码或右侧管理")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(PocketPalette.muted)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 2)
                         }
-                        Spacer(minLength: 2)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(PocketPalette.accent)
                     }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        pasteAndPairFromClipboard()
+                    } label: {
+                        Text("粘贴配对")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(PocketPalette.accent, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
 
             case .connecting(let hostName):
                 ProgressView()

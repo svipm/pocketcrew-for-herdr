@@ -30,9 +30,14 @@ targets:
       properties:
         CFBundleDisplayName: PocketCrew
         UILaunchScreen: {}
+        NSCameraUsageDescription: "PocketCrew 需要使用相机扫描电脑端配对二维码，以一键导入 SSH 与远程屏幕配置。"
         NSLocalNetworkUsageDescription: "PocketCrew 需要访问局域网或 Tailscale 内网以通过 SSH 直连你的电脑并查看远程屏幕。"
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+        CFBundleURLTypes:
+          - CFBundleURLName: app.pocketcrew.pairing
+            CFBundleURLSchemes:
+              - pocketcrew
     dependencies:
       - package: swift-nio-ssh
         product: NIOSSH

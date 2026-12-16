@@ -105,15 +105,11 @@ extension LiveAgentConnection {
 }
 
 @MainActor
-final class DemoAgentConnection: AgentConnection {
-    let displayName = "本机预览"
+final class DisconnectedAgentConnection: AgentConnection {
+    let displayName = "未连接电脑"
     let isLive = false
 
     func send(_ message: String, to session: AgentSession, force: Bool) async throws -> SendDeliveryReceipt {
-        SendDeliveryReceipt(
-            summary: "预览模式：消息仅保存在这台设备，没有发送到电脑。",
-            turn: nil,
-            reportedStatus: nil
-        )
+        throw SSHSessionError.disconnected
     }
 }

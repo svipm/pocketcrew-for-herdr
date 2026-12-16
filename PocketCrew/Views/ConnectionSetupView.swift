@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 private enum SSHCredentialEntryMode: String, CaseIterable, Identifiable {
@@ -35,6 +36,8 @@ struct ConnectionSetupView: View {
     @State private var clearExistingVNCPassword = false
 
     @State private var isPickingKey = false
+    @State private var showingQRScanner = false
+    @State private var pairingText = ""
     @State private var profiles: [HostProfile] = []
     @State private var isSaving = false
     @State private var message: String?
@@ -47,6 +50,57 @@ struct ConnectionSetupView: View {
                     .foregroundStyle(PocketPalette.accent)
                 Text("通过局域网或 Tailscale 内网 SSH 直连你的电脑，无需账号或云端中转。首次连接会显示 SSH 主机指纹供你核对，并支持通过同一条 SSH 隧道打开远程电脑屏幕。")
                     .font(.subheadline)
+                    .foregroundStyle(PocketPalette.muted)
+            }
+
+            Section("一键配对（推荐）") {
+                HStack(spacing: 10) {
+                    Button {
+                        showingQRScanner = true
+                    } label: {
+                        Label("扫二维码配对", systemImage: "qrcode.viewfinder")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(PocketPalette.accent)
+
+                    Button {
+                        let raw = UIPasteboard.general.string ?? ""
+                        Task {
+                            if await inbox.pairAndConnect(from: raw) {
+                                dismiss()
+                            }
+                        }
+                    } label: {
+                        Label("粘贴剪贴板", systemImage: "doc.on.clipboard")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(PocketPalette.accent)
+                }
+
+                HStack(spacing: 8) {
+                    TextField("或粘贴 pocketcrew://pair?... / JSON 配对码", text: $pairingText)
+                        .font(.caption.monospaced())
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button("导入并连接") {
+                        let raw = pairingText
+                        Task {
+                            if await inbox.pairAndConnect(from: raw) {
+                                pairingText = ""
+                                dismiss()
+                            }
+                        }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .disabled(pairingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
+                Text("无需手动填写 IP、端口、私钥、指纹与 VNC 密码，扫码或粘贴配对信息即可直接保存并连接。")
+                    .font(.caption2)
                     .foregroundStyle(PocketPalette.muted)
             }
 
@@ -266,6 +320,15 @@ struct ConnectionSetupView: View {
         .fileImporter(isPresented: $isPickingKey, allowedContentTypes: [.data], allowsMultipleSelection: false) { result in
             importPrivateKey(result)
         }
+        .sheet(isPresented: $showingQRScanner) {
+            QRCodeScannerSheet { scannedCode in
+                Task {
+                    if await inbox.pairAndConnect(from: scannedCode) {
+                        dismiss()
+                    }
+                }
+            }
+        }
         .alert("电脑配置", isPresented: messageIsPresented) {
             Button("好", role: .cancel) { message = nil }
         } message: {
@@ -329,8 +392,8 @@ struct ConnectionSetupView: View {
 
             HStack(spacing: 10) {
                 if isCurrentConnected {
-                    Button("断开并切回预览") {
-                        Task { await inbox.disconnectToPreview() }
+                    Button("断开连接") {
+                        Task { await inbox.disconnect() }
                     }
                     .font(.caption.weight(.semibold))
                     .buttonStyle(.bordered)
@@ -629,7 +692,7 @@ struct ConnectionSetupView: View {
                         resetForm()
                     }
                     if inbox.activeProfile?.id == profile.id {
-                        await inbox.disconnectToPreview()
+                        await inbox.disconnect()
                     }
                     try await inbox.credentialStore.delete(id: profile.credentialID)
                     if let vncID = profile.remoteScreen.passwordCredentialID {

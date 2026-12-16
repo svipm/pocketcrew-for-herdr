@@ -2,7 +2,7 @@ import Combine
 import Foundation
 
 enum ConnectionState: Equatable {
-    case preview
+    case disconnected
     case connecting(hostName: String)
     case connected(hostName: String, serverName: String, serverVersion: String)
     case failed(hostName: String, message: String)
@@ -29,11 +29,11 @@ struct PendingForceSend: Identifiable, Equatable {
 
 @MainActor
 final class InboxStore: ObservableObject {
-    @Published private(set) var sessions = AgentSession.sampleData()
+    @Published private(set) var sessions: [AgentSession] = []
     @Published private(set) var workspaces: [HerdrCLIWorkspace] = []
     @Published private(set) var savedProfiles: [HostProfile] = []
     @Published private(set) var activeProfile: HostProfile?
-    @Published private(set) var connectionState: ConnectionState = .preview
+    @Published private(set) var connectionState: ConnectionState = .disconnected
     @Published private(set) var isRefreshing = false
     @Published private(set) var isLaunchingAgent = false
     @Published private(set) var isReconnecting = false
@@ -49,13 +49,14 @@ final class InboxStore: ObservableObject {
 
     private let fallbackConnection: any AgentConnection
     private var liveConnection: (any LiveAgentConnection)?
+    private var didAttemptInitialAutoConnect = false
 
     init(
         connection: (any AgentConnection)? = nil,
         profileStore: HostProfileStore = HostProfileStore(),
         credentialStore: KeychainCredentialStore = KeychainCredentialStore()
     ) {
-        self.fallbackConnection = connection ?? DemoAgentConnection()
+        self.fallbackConnection = connection ?? DisconnectedAgentConnection()
         self.profileStore = profileStore
         self.credentialStore = credentialStore
     }
@@ -86,7 +87,7 @@ final class InboxStore: ObservableObject {
     }
 
     var activeBackendTitle: String {
-        guard let liveConnection else { return "本机预览" }
+        guard let liveConnection else { return "未连接" }
         switch liveConnection.profile.integrationMode {
         case .herdrCLI: return "Herdr CLI"
         case .herdrCore: return "Herdr Core"
@@ -111,19 +112,68 @@ final class InboxStore: ObservableObject {
         sessions.first { $0.id == id }
     }
 
-    func loadSavedProfiles() async {
+    func loadSavedProfiles(autoConnectIfPossible: Bool = false) async {
         do {
             savedProfiles = try await profileStore.profiles()
             if activeProfile == nil, let activeID = await profileStore.activeProfileID() {
                 activeProfile = savedProfiles.first(where: { $0.id == activeID })
+            }
+            if activeProfile == nil {
+                activeProfile = savedProfiles.first
+            }
+
+            if autoConnectIfPossible,
+               !didAttemptInitialAutoConnect,
+               !isLive,
+               case .disconnected = connectionState,
+               let target = activeProfile {
+                didAttemptInitialAutoConnect = true
+                await connect(to: target)
             }
         } catch {
             notice = "读取已保存的电脑失败：\(error.localizedDescription)"
         }
     }
 
+    /// One-tap pairing from a scanned QR code, pasted pairing string, or `pocketcrew://pair?...` deep link.
+    /// Saves the HostProfile + Keychain credentials (updating any existing host with the same endpoint) and connects immediately.
+    @discardableResult
+    func pairAndConnect(from rawInput: String) async -> Bool {
+        do {
+            let payload = try PairingPayload.parse(rawInput)
+            let existingProfiles = (try? await profileStore.profiles()) ?? savedProfiles
+            let existing = existingProfiles.first {
+                $0.hostname.caseInsensitiveCompare(payload.host.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame
+                    && $0.port == (payload.port ?? 22)
+                    && $0.username == payload.username.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+
+            let resolved = try payload.resolve(
+                existingProfileID: existing?.id,
+                existingCredentialID: existing?.credentialID
+            )
+
+            try await credentialStore.save(resolved.sshCredential, id: resolved.profile.credentialID)
+            if let vncID = resolved.profile.remoteScreen.passwordCredentialID,
+               let vncPW = resolved.vncPassword {
+                try await credentialStore.save(.password(vncPW), id: vncID)
+            }
+            if let oldVNCID = existing?.remoteScreen.passwordCredentialID,
+               oldVNCID != resolved.profile.remoteScreen.passwordCredentialID {
+                try? await credentialStore.delete(id: oldVNCID)
+            }
+            try await profileStore.save(resolved.profile)
+            await loadSavedProfiles(autoConnectIfPossible: false)
+            await connect(to: resolved.profile)
+            return true
+        } catch {
+            notice = "一键配对失败：\(error.localizedDescription)"
+            return false
+        }
+    }
+
     func connect(to profile: HostProfile) async {
-        await disconnectInternal(keepPreviewData: false)
+        await disconnectInternal()
         activeProfile = profile
         lastRefreshError = nil
         await profileStore.setActiveProfileID(profile.id)
@@ -137,11 +187,11 @@ final class InboxStore: ObservableObject {
                 serverName: connection.serverName,
                 serverVersion: connection.serverVersion
             )
-            await loadSavedProfiles()
+            await loadSavedProfiles(autoConnectIfPossible: false)
             await refreshSessions(silent: false)
         } catch let sshError as SSHSessionError {
             if case .hostKeyApprovalRequired(_, let fingerprint) = sshError {
-                connectionState = .preview
+                connectionState = .disconnected
                 pendingHostKeyApproval = PendingHostKeyApproval(profile: profile, fingerprint: fingerprint)
                 return
             }
@@ -225,12 +275,12 @@ final class InboxStore: ObservableObject {
 
     func rejectHostKeyApproval() {
         pendingHostKeyApproval = nil
-        connectionState = .preview
+        connectionState = .disconnected
         notice = "已取消连接，未信任该 SSH 主机指纹。"
     }
 
-    func disconnectToPreview() async {
-        await disconnectInternal(keepPreviewData: true)
+    func disconnect() async {
+        await disconnectInternal()
     }
 
     func refreshSessions(silent: Bool = false) async {
@@ -542,7 +592,7 @@ final class InboxStore: ObservableObject {
         return nil
     }
 
-    private func disconnectInternal(keepPreviewData: Bool) async {
+    private func disconnectInternal() async {
         await closeRemoteScreen()
         if let liveConnection {
             await liveConnection.close()
@@ -551,10 +601,8 @@ final class InboxStore: ObservableObject {
         lastRefreshError = nil
         lastSyncedAt = nil
         workspaces = []
-        connectionState = .preview
-        if keepPreviewData {
-            sessions = AgentSession.sampleData()
-        }
+        sessions = []
+        connectionState = .disconnected
     }
 
     private static func isDisconnectError(_ error: Error) -> Bool {
