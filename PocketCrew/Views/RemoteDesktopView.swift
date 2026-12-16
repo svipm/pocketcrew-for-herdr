@@ -3,10 +3,43 @@ import SwiftUI
 import UIKit
 import WebKit
 
+enum RemoteModifierKey: String, CaseIterable, Identifiable {
+    case control = "Ctrl"
+    case alt = "Alt"
+    case shift = "Shift"
+
+    var id: String { rawValue }
+
+    fileprivate var keyCode: Int {
+        switch self {
+        case .control: return 17
+        case .alt: return 18
+        case .shift: return 16
+        }
+    }
+
+    fileprivate var domCode: String {
+        switch self {
+        case .control: return "ControlLeft"
+        case .alt: return "AltLeft"
+        case .shift: return "ShiftLeft"
+        }
+    }
+
+    fileprivate var domKey: String {
+        switch self {
+        case .control: return "Control"
+        case .alt: return "Alt"
+        case .shift: return "Shift"
+        }
+    }
+}
+
 enum RemoteKeyShortcut: String, CaseIterable, Identifiable {
     case escape = "Esc"
     case tab = "Tab"
     case ctrlC = "Ctrl+C"
+    case ctrlV = "Ctrl+V"
     case windows = "Win"
     case enter = "Enter"
     case arrowUp = "↑"
@@ -21,6 +54,7 @@ enum RemoteKeyShortcut: String, CaseIterable, Identifiable {
         case .escape: return "Escape"
         case .tab: return "Tab"
         case .ctrlC: return "Ctrl+C"
+        case .ctrlV: return "Ctrl+V"
         case .windows: return "Windows 键"
         case .enter: return "Enter"
         case .arrowUp: return "向上"
@@ -50,6 +84,13 @@ private extension RemoteKeyShortcut {
                 RemoteKeyStroke(code: "KeyC", down: false, key: "c", keyCode: 67),
                 RemoteKeyStroke(code: "ControlLeft", down: false, key: "Control", keyCode: 17)
             ]
+        case .ctrlV:
+            return [
+                RemoteKeyStroke(code: "ControlLeft", down: true, key: "Control", keyCode: 17),
+                RemoteKeyStroke(code: "KeyV", down: true, key: "v", keyCode: 86),
+                RemoteKeyStroke(code: "KeyV", down: false, key: "v", keyCode: 86),
+                RemoteKeyStroke(code: "ControlLeft", down: false, key: "Control", keyCode: 17)
+            ]
         // The Windows key is sent through noVNC's own modifier button because
         // its iOS keyboard handler remaps the Super keysym to Alt.
         case .windows: return []
@@ -74,7 +115,10 @@ final class RemoteDesktopController: ObservableObject {
     @Published var isLoading = true
     @Published var loadError: String?
     @Published var needsWebPageInput = true
+    @Published var dragModeEnabled = false
+    @Published var latchedModifiers: Set<RemoteModifierKey> = []
     @Published private(set) var currentZoomScale: CGFloat = 1
+    @Published var transientHint: String?
 
     fileprivate weak var webView: WKWebView?
     private var zoomScale: CGFloat = 1 {
@@ -87,12 +131,51 @@ final class RemoteDesktopController: ObservableObject {
         loadError = nil
         isLoading = true
         zoomScale = 1
+        releaseAllModifiers()
         webView?.reload()
     }
 
     func resetZoom() {
         zoomScale = 1
         evaluateInputCall("resetZoom()")
+    }
+
+    func toggleModifier(_ modifier: RemoteModifierKey) {
+        if latchedModifiers.contains(modifier) {
+            latchedModifiers.remove(modifier)
+            sendKeyStrokes([RemoteKeyStroke(code: modifier.domCode, down: false, key: modifier.domKey, keyCode: modifier.keyCode)])
+        } else {
+            latchedModifiers.insert(modifier)
+            sendKeyStrokes([RemoteKeyStroke(code: modifier.domCode, down: true, key: modifier.domKey, keyCode: modifier.keyCode)])
+        }
+    }
+
+    func releaseAllModifiers() {
+        guard !latchedModifiers.isEmpty else { return }
+        let releaseStrokes = latchedModifiers.map {
+            RemoteKeyStroke(code: $0.domCode, down: false, key: $0.domKey, keyCode: $0.keyCode)
+        }
+        latchedModifiers.removeAll()
+        sendKeyStrokes(releaseStrokes)
+    }
+
+    func pasteFromiOSClipboard() {
+        guard let text = UIPasteboard.general.string, !text.isEmpty else {
+            showTransientHint("iPhone 剪贴板为空")
+            return
+        }
+        sendText(text)
+        showTransientHint("已输入剪贴板文本（\(text.count) 字）")
+    }
+
+    private func showTransientHint(_ text: String) {
+        transientHint = text
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1.8))
+            if self?.transientHint == text {
+                self?.transientHint = nil
+            }
+        }
     }
 
     func handleTouch(_ event: RemoteTouchEvent) {
@@ -103,6 +186,12 @@ final class RemoteDesktopController: ObservableObject {
             evaluateInputCall("doubleClick(\(point.x),\(point.y))")
         case .rightClick(let point):
             evaluateInputCall("rightClick(\(point.x),\(point.y))")
+        case .dragBegan(let point):
+            evaluateInputCall("dragStart(\(point.x),\(point.y))")
+        case .dragMoved(let point):
+            evaluateInputCall("dragMove(\(point.x),\(point.y))")
+        case .dragEnded(let point):
+            evaluateInputCall("dragEnd(\(point.x),\(point.y))")
         case .scroll(let center, let delta):
             if zoomScale > 1.01 {
                 evaluateInputCall("pan(\(delta.x),\(delta.y))")
@@ -211,6 +300,21 @@ final class RemoteDesktopController: ObservableObject {
                     setTimeout(function() { click(nx, ny, 1); }, 45);
                 },
                 rightClick: function(nx, ny) { click(nx, ny, 4); },
+                dragStart: function(nx, ny) {
+                    var point = remotePoint(nx, ny);
+                    if (!point) return;
+                    sendPointer(point, 1);
+                },
+                dragMove: function(nx, ny) {
+                    var point = remotePoint(nx, ny);
+                    if (!point) return;
+                    sendPointer(point, 1);
+                },
+                dragEnd: function(nx, ny) {
+                    var point = remotePoint(nx, ny);
+                    if (!point) return;
+                    sendPointer(point, 0);
+                },
                 resetZoom: function() {
                     state.scale = 1;
                     state.tx = 0;
@@ -325,12 +429,28 @@ final class RemoteDesktopController: ObservableObject {
         }
 
         sendKeyStrokes(shortcut.keyStrokes)
+        releaseAllModifiers()
     }
 
     func sendText(_ text: String) {
         guard !text.isEmpty,
               let data = try? JSONEncoder().encode(text),
               let payload = String(data: data, encoding: .utf8) else {
+            return
+        }
+
+        // If a modifier like Ctrl or Alt is latched and the user typed a single ASCII key,
+        // send it as a keydown/keyup so combinations like Ctrl+A / Ctrl+S work naturally.
+        if !latchedModifiers.isEmpty, text.count == 1, let scalar = text.unicodeScalars.first, scalar.isASCII {
+            let char = String(scalar)
+            let upper = char.uppercased()
+            let keyCode = Int(upper.unicodeScalars.first?.value ?? 0)
+            let code = (upper >= "A" && upper <= "Z") ? "Key\(upper)" : ((upper >= "0" && upper <= "9") ? "Digit\(upper)" : upper)
+            sendKeyStrokes([
+                RemoteKeyStroke(code: code, down: true, key: char, keyCode: keyCode),
+                RemoteKeyStroke(code: code, down: false, key: char, keyCode: keyCode)
+            ])
+            releaseAllModifiers()
             return
         }
 
@@ -403,7 +523,10 @@ struct RemoteDesktopView: View {
             )
             .ignoresSafeArea(edges: .bottom)
 
-            RemoteTouchSurface(onEvent: controller.handleTouch)
+            RemoteTouchSurface(
+                dragModeEnabled: controller.dragModeEnabled,
+                onEvent: controller.handleTouch
+            )
                 .ignoresSafeArea(edges: .bottom)
                 .allowsHitTesting(!controller.needsWebPageInput)
                 .accessibilityHidden(true)
@@ -481,7 +604,10 @@ struct RemoteDesktopView: View {
             .padding(.vertical, 8)
         }
         .statusBarHidden(!showControls)
-        .onDisappear { keyboardActive = false }
+        .onDisappear {
+            keyboardActive = false
+            controller.releaseAllModifiers()
+        }
     }
 
     private var topBar: some View {
@@ -559,9 +685,21 @@ struct RemoteDesktopView: View {
 
     private var shortcutBar: some View {
         VStack(spacing: 4) {
-            Text("点按单击 · 双击左键 · 长按右键 · 拖动滚动 · 捏合缩放")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.white.opacity(0.78))
+            if let hint = controller.transientHint {
+                Text(hint)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(.black.opacity(0.65), in: Capsule())
+                    .transition(.opacity)
+            } else {
+                Text(controller.dragModeEnabled
+                     ? "拖拽模式已开启 · 单指按住拖动选区或窗口（双指仍可滚屏/缩放）"
+                     : "点按单击 · 双击左键 · 长按右键 · 拖动滚动 · 捏合缩放")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(controller.dragModeEnabled ? PocketPalette.amber : .white.opacity(0.78))
+            }
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -577,6 +715,54 @@ struct RemoteDesktopView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityHint("打开 iOS 键盘，文字将发送到远程电脑当前焦点")
+
+                    Button {
+                        controller.dragModeEnabled.toggle()
+                    } label: {
+                        Label("拖拽", systemImage: controller.dragModeEnabled ? "hand.draw.fill" : "hand.draw")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 11)
+                            .frame(height: 34)
+                            .glassEffect(
+                                .regular.tint(controller.dragModeEnabled ? PocketPalette.amber.opacity(0.85) : .black.opacity(0.45)),
+                                in: .capsule
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(controller.dragModeEnabled ? "关闭左键拖拽模式" : "开启左键拖拽模式")
+
+                    Button {
+                        controller.pasteFromiOSClipboard()
+                    } label: {
+                        Label("粘贴", systemImage: "doc.on.clipboard")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 11)
+                            .frame(height: 34)
+                            .glassEffect(.regular.tint(.black.opacity(0.45)), in: .capsule)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("将 iPhone 剪贴板文本发送到远端焦点")
+
+                    ForEach(RemoteModifierKey.allCases) { modifier in
+                        let isLatched = controller.latchedModifiers.contains(modifier)
+                        Button {
+                            controller.toggleModifier(modifier)
+                        } label: {
+                            Text(modifier.rawValue)
+                                .font(.caption.monospaced().weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 11)
+                                .frame(height: 34)
+                                .glassEffect(
+                                    .regular.tint(isLatched ? PocketPalette.violet.opacity(0.85) : .black.opacity(0.45)),
+                                    in: .capsule
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(modifier.rawValue) 修饰键\(isLatched ? "已按下" : "")")
+                    }
 
                     ForEach(RemoteKeyShortcut.allCases) { shortcut in
                         Button {

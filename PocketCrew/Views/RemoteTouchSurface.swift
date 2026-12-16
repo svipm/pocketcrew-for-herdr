@@ -12,6 +12,11 @@ enum RemoteTouchEvent {
     /// A one-finger long press, reported once after the press is recognized.
     case rightClick(point: CGPoint)
 
+    /// A one-finger mouse drag lifecycle (used when left-button drag mode is active).
+    case dragBegan(point: CGPoint)
+    case dragMoved(point: CGPoint)
+    case dragEnded(point: CGPoint)
+
     /// A one or two-finger drag. The center is the normalized touch centroid and the
     /// delta is incremental movement divided by the view's width and height.
     case scroll(center: CGPoint, delta: CGPoint)
@@ -23,10 +28,11 @@ enum RemoteTouchEvent {
 
 /// Captures touch gestures in a transparent UIKit view and reports normalized events.
 struct RemoteTouchSurface: UIViewRepresentable {
+    var dragModeEnabled: Bool = false
     let onEvent: (RemoteTouchEvent) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onEvent: onEvent)
+        Coordinator(dragModeEnabled: dragModeEnabled, onEvent: onEvent)
     }
 
     func makeUIView(context: Context) -> RemoteTouchGestureView {
@@ -36,21 +42,25 @@ struct RemoteTouchSurface: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: RemoteTouchGestureView, context: Context) {
+        context.coordinator.dragModeEnabled = dragModeEnabled
         context.coordinator.onEvent = onEvent
         uiView.coordinator = context.coordinator
     }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var dragModeEnabled: Bool
         var onEvent: (RemoteTouchEvent) -> Void
 
         private weak var twoFingerPan: UIPanGestureRecognizer?
         private weak var pinchRecognizer: UIPinchGestureRecognizer?
         private var lastOneFingerTranslation = CGPoint.zero
+        private var isActiveMouseDrag = false
         private var lastScrollTranslation = CGPoint.zero
         private var lastPinchScale: CGFloat = 1
         private var suppressTwoFingerPanUntilEnd = false
 
-        init(onEvent: @escaping (RemoteTouchEvent) -> Void) {
+        init(dragModeEnabled: Bool, onEvent: @escaping (RemoteTouchEvent) -> Void) {
+            self.dragModeEnabled = dragModeEnabled
             self.onEvent = onEvent
         }
 
@@ -80,10 +90,21 @@ struct RemoteTouchSurface: UIViewRepresentable {
         }
 
         func handleOneFingerPan(_ recognizer: UIPanGestureRecognizer, in view: UIView) {
+            let point = normalized(recognizer.location(in: view), in: view)
             switch recognizer.state {
             case .began:
                 lastOneFingerTranslation = recognizer.translation(in: view)
+                if dragModeEnabled {
+                    isActiveMouseDrag = true
+                    onEvent(.dragBegan(point: point))
+                } else {
+                    isActiveMouseDrag = false
+                }
             case .changed:
+                if isActiveMouseDrag {
+                    onEvent(.dragMoved(point: point))
+                    return
+                }
                 let translation = recognizer.translation(in: view)
                 let delta = CGPoint(
                     x: (translation.x - lastOneFingerTranslation.x) / max(view.bounds.width, 1),
@@ -91,10 +112,14 @@ struct RemoteTouchSurface: UIViewRepresentable {
                 )
                 lastOneFingerTranslation = translation
                 onEvent(.scroll(
-                    center: normalized(recognizer.location(in: view), in: view),
+                    center: point,
                     delta: delta
                 ))
             case .ended, .cancelled, .failed:
+                if isActiveMouseDrag {
+                    isActiveMouseDrag = false
+                    onEvent(.dragEnded(point: point))
+                }
                 lastOneFingerTranslation = .zero
             default:
                 break

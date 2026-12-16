@@ -29,15 +29,22 @@ struct InboxView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var filter: InboxFilter = .all
+    @State private var selectedWorkspaceID: String? = nil
     @State private var layout: InboxLayout = .cards
     @State private var query = ""
     @State private var showingConnectionSetup = false
+    @State private var showingLaunchAgent = false
+    @State private var navigationPath: [UUID] = []
 
     private var visibleSessions: [AgentSession] {
         inbox.sessions
             .filter { filter.includes($0.status) }
             .filter { session in
-                query.isEmpty || [session.title, session.repository, session.agent, session.computer, session.branch]
+                guard let selectedWorkspaceID else { return true }
+                return session.workspaceID == selectedWorkspaceID
+            }
+            .filter { session in
+                query.isEmpty || [session.title, session.repository, session.agent, session.computer, session.branch, session.workspaceLabel ?? ""]
                     .contains { $0.localizedCaseInsensitiveContains(query) }
             }
             .sorted { lhs, rhs in
@@ -55,7 +62,7 @@ struct InboxView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $navigationPath) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     hero
@@ -101,6 +108,16 @@ struct InboxView: View {
                 .presentationDetents([.medium])
                 .presentationDragIndicator(.visible)
             }
+            .sheet(isPresented: $showingLaunchAgent) {
+                LaunchAgentSheet { createdSessionID in
+                    if let createdSessionID {
+                        navigationPath.append(createdSessionID)
+                    }
+                }
+                .environmentObject(inbox)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+            }
             .fullScreenCover(item: $inbox.activeRemoteScreen) { screen in
                 RemoteDesktopView(session: screen) {
                     Task { await inbox.closeRemoteScreen() }
@@ -134,6 +151,11 @@ struct InboxView: View {
                 }
             }
         }
+        .onChange(of: inbox.workspaces) { _, latest in
+            if let selectedWorkspaceID, !latest.contains(where: { $0.workspaceID == selectedWorkspaceID }) {
+                self.selectedWorkspaceID = nil
+            }
+        }
         .tint(PocketPalette.accent)
         .preferredColorScheme(.light)
     }
@@ -165,6 +187,19 @@ struct InboxView: View {
                     }
                 }
                 Spacer()
+
+                if inbox.supportsAgentManagement {
+                    Button {
+                        showingLaunchAgent = true
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 16, weight: .semibold))
+                            .frame(width: 43, height: 43)
+                    }
+                    .buttonStyle(.glass)
+                    .tint(PocketPalette.accent)
+                    .accessibilityLabel("在电脑上新建 Agent")
+                }
 
                 Button {
                     showingConnectionSetup = true
@@ -369,7 +404,40 @@ struct InboxView: View {
                 }
                 .scrollIndicators(.hidden)
             }
+
+            if inbox.workspaces.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 7) {
+                        workspaceChip(id: nil, label: "全部工作区")
+                        ForEach(inbox.workspaces) { ws in
+                            workspaceChip(id: ws.workspaceID, label: ws.displayLabel)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
         }
+    }
+
+    private func workspaceChip(id: String?, label: String) -> some View {
+        let isSelected = selectedWorkspaceID == id
+        return Button {
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) {
+                selectedWorkspaceID = id
+            }
+        } label: {
+            Label(label, systemImage: id == nil ? "square.stack.3d.up" : "folder")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(isSelected ? .white : PocketPalette.muted)
+                .padding(.horizontal, 11)
+                .frame(height: 30)
+                .background(isSelected ? PocketPalette.accent : .white.opacity(0.85), in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(isSelected ? .clear : PocketPalette.line, lineWidth: 1)
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     @Namespace private var layoutNamespace

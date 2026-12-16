@@ -9,6 +9,8 @@ struct SessionDetailView: View {
     @State private var showingTerminal = false
     @State private var isRefreshingOutput = false
     @State private var confirmInterrupt = false
+    @State private var showingRenameAlert = false
+    @State private var renameDraft = ""
     @FocusState private var composerFocused: Bool
 
     var body: some View {
@@ -32,14 +34,41 @@ struct SessionDetailView: View {
                 }
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if inbox.supportsFocusAgent {
-                    Button {
-                        Task { await inbox.focusSession(id: sessionID) }
+                if inbox.supportsAgentManagement || inbox.supportsFocusAgent {
+                    Menu {
+                        if inbox.supportsFocusAgent {
+                            Button {
+                                Task { await inbox.focusSession(id: sessionID) }
+                            } label: {
+                                Label("在电脑 Herdr 中聚焦", systemImage: "scope")
+                            }
+                        }
+                        if inbox.supportsAgentManagement {
+                            Button {
+                                renameDraft = ""
+                                showingRenameAlert = true
+                            } label: {
+                                Label("重命名 Agent", systemImage: "pencil")
+                            }
+                        }
+                        Button {
+                            Task {
+                                await refreshLiveOutput(silent: false)
+                                await inbox.refreshSessions(silent: true)
+                            }
+                        } label: {
+                            Label("立即刷新输出", systemImage: "arrow.clockwise")
+                        }
+                        Button(role: .destructive) {
+                            confirmInterrupt = true
+                        } label: {
+                            Label("发送 Ctrl+C 中断", systemImage: "stop.circle")
+                        }
                     } label: {
-                        Image(systemName: "scope")
+                        Image(systemName: "ellipsis.circle")
                             .font(.system(size: 15, weight: .semibold))
                     }
-                    .accessibilityLabel("在电脑 Herdr 中聚焦此 Agent")
+                    .accessibilityLabel("Agent 操作菜单")
                 }
 
                 if inbox.canOpenRemoteScreen {
@@ -87,6 +116,19 @@ struct SessionDetailView: View {
             }
         } message: {
             Text("将向该远程终端发送 Ctrl+C，可能中止正在运行的任务。")
+        }
+        .alert("重命名 Agent", isPresented: $showingRenameAlert) {
+            TextField("小写字母开头，如 codex-fix", text: $renameDraft)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("取消", role: .cancel) {}
+            Button("保存") {
+                let target = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !target.isEmpty else { return }
+                Task { await inbox.renameSession(id: sessionID, to: target) }
+            }
+        } message: {
+            Text("仅支持小写字母、数字、下划线和连字符（最长 32 位）。")
         }
         .task(id: sessionID) {
             guard inbox.isLive else { return }

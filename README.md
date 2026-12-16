@@ -20,8 +20,8 @@
 
 - **局域网 / Tailscale SSH**：集成官方 SwiftPM 库 `apple/swift-nio-ssh`，支持密码和未加密 OpenSSH 私钥（Ed25519 / ECDSA P-256/384/521），凭据保存在 iOS Keychain。
 - **SSH 主机指纹安全验证（TOFU）**：首次连接弹出 `SHA256:...` 指纹供人工核对并显式信任；若后续主机密钥发生变化将立即阻断连接。
-- **Herdr Agent 主流程**：新配置默认使用 Herdr CLI，解析 Herdr 0.9.x `herdr api snapshot`（`result.snapshot` 包装与直出格式均兼容），通过 `herdr agent read/prompt/send-keys/focus` 查看实时终端输出、回复 Agent、处理阻塞审批（支持发送 `Enter / y / n / ↑ / ↓ / Tab / Esc / Ctrl+C`）并在电脑上聚焦对应窗格；支持前台定时刷新与断线自动重连，应用进入后台时暂停轮询。旧配置保留 Herdr Core `hc connect` 模式。
-- **内嵌远程电脑屏幕**：支持通过同一条 SSH 连接建立本地回环端口转发（`127.0.0.1:<随机端口>` → 电脑 `127.0.0.1:6080`）在 `WKWebView` 内打开 noVNC，也支持 `tailscale serve` 暴露的 HTTPS 地址；原生触摸层支持点按单击、双击左键、长按右键（带触觉反馈）、自然方向滚动、双指捏合缩放与一键复位；原生键盘代理支持中文输入法提交与空文本退格键透传。
+- **Herdr Agent 主流程**：新配置默认使用 Herdr CLI，解析 Herdr 0.9.x `herdr api snapshot`（`result.snapshot` 包装与直出格式均兼容），支持按工作区筛选、在手机上直接新建并启动 Codex / Claude Code / Antigravity 等 Agent（`tab create` / `workspace create` + `agent start`）、重命名与电脑端聚焦，通过 `herdr agent read/prompt/send-keys` 查看实时终端输出、回复 Agent、处理阻塞审批（支持发送 `Enter / y / n / ↑ / ↓ / Tab / Esc / Ctrl+C`）；支持前台定时刷新与断线自动重连，应用进入后台时暂停轮询。旧配置保留 Herdr Core `hc connect` 模式。
+- **内嵌远程电脑屏幕**：支持通过同一条 SSH 连接建立本地回环端口转发（`127.0.0.1:<随机端口>` → 电脑 `127.0.0.1:6080`）在 `WKWebView` 内打开 noVNC，也支持 `tailscale serve` 暴露的 HTTPS 地址；原生触摸层支持点按单击、双击左键、长按右键（带触觉反馈）、左键拖拽模式、自然方向滚动、双指捏合缩放与一键复位；原生键盘代理支持中文输入法提交、空文本退格键透传、iPhone 剪贴板一键输入，以及 `Ctrl / Alt / Shift` 组合修饰键与 `Esc / Tab / Ctrl+C / Ctrl+V / Win / Enter / 方向键`。
 - **电脑配置管理**：支持新增、编辑（保留或更新 Keychain 凭据）、重置主机指纹与一键重连。
 - **保留本机预览模式**：未连接电脑时仍可浏览演示会话，连接与预览随时可切换。
 

@@ -195,6 +195,80 @@ final class HerdrCLIProtocolTests: XCTestCase {
         )
     }
 
+    func testDecodesTabAndWorkspaceCreatedPaneResponses() throws {
+        let tabCreatedJSON = Data("""
+        {
+          "id": "cli:tab:create",
+          "result": {
+            "type": "tab_created",
+            "tab": {"tab_id": "w2:t3", "workspace_id": "w2"},
+            "root_pane": {"pane_id": "w2:p9", "terminal_id": "term_123"}
+          }
+        }
+        """.utf8)
+        XCTAssertEqual(try HerdrCLICreatedPaneResponse.decode(data: tabCreatedJSON).paneID, "w2:p9")
+
+        let workspaceCreatedJSON = Data("""
+        {
+          "id": "cli:workspace:create",
+          "result": {
+            "type": "workspace_created",
+            "workspace": {"workspace_id": "w3", "label": "app"},
+            "tab": {"tab_id": "w3:t1", "workspace_id": "w3"},
+            "root_pane": {"pane_id": "w3:p1", "terminal_id": "term_456"}
+          }
+        }
+        """.utf8)
+        XCTAssertEqual(try HerdrCLICreatedPaneResponse.decode(data: workspaceCreatedJSON).paneID, "w3:p1")
+
+        let paneSplitJSON = Data("""
+        {
+          "id": "cli:pane:split",
+          "result": {
+            "type": "pane_info",
+            "pane": {"pane_id": "w2:p10"}
+          }
+        }
+        """.utf8)
+        XCTAssertEqual(try HerdrCLICreatedPaneResponse.decode(data: paneSplitJSON).paneID, "w2:p10")
+    }
+
+    func testDecodesAgentStartedResponse() throws {
+        let startedJSON = Data("""
+        {
+          "id": "cli:agent:start",
+          "result": {
+            "type": "agent_started",
+            "argv": ["codex"],
+            "agent": {
+              "pane_id": "w2:p9",
+              "workspace_id": "w2",
+              "tab_id": "w2:t3",
+              "terminal_id": "term_123",
+              "agent": "codex",
+              "agent_status": "idle",
+              "name": "codex-fix"
+            }
+          }
+        }
+        """.utf8)
+        let started = try HerdrCLIStartedAgentResponse.decode(data: startedJSON)
+        XCTAssertEqual(started.agent.paneID, "w2:p9")
+        XCTAssertEqual(started.agent.name, "codex-fix")
+        XCTAssertEqual(started.agent.agentStatus, "idle")
+    }
+
+    func testValidatesHerdrAgentNameRules() {
+        XCTAssertTrue(LaunchAgentRequest.isValidAgentName("a"))
+        XCTAssertTrue(LaunchAgentRequest.isValidAgentName("codex-fix_1"))
+        XCTAssertTrue(LaunchAgentRequest.isValidAgentName(LaunchAgentRequest.defaultName(for: .agy)))
+        XCTAssertFalse(LaunchAgentRequest.isValidAgentName(""))
+        XCTAssertFalse(LaunchAgentRequest.isValidAgentName("1codex"))
+        XCTAssertFalse(LaunchAgentRequest.isValidAgentName("Codex"))
+        XCTAssertFalse(LaunchAgentRequest.isValidAgentName("bad name"))
+        XCTAssertFalse(LaunchAgentRequest.isValidAgentName(String(repeating: "a", count: 33)))
+    }
+
     func testSendKeysCommandUsesLogicalKeyNames() {
         let command = HerdrCLICommandBuilder.command(
             arguments: ["agent", "send-keys", "w2:p1", AgentLogicalKey.enter.rawValue, AgentLogicalKey.escape.rawValue],

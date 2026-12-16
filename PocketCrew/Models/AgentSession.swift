@@ -67,6 +67,8 @@ struct AgentSession: Identifiable {
     var timeline: [TimelineEntry]
     var terminalText: String
     var terminalAddress: String?
+    var workspaceID: String?
+    var workspaceLabel: String?
     var hostProfileID: UUID?
     var isLiveSession: Bool
 
@@ -85,6 +87,8 @@ struct AgentSession: Identifiable {
         timeline: [TimelineEntry],
         terminalText: String,
         terminalAddress: String? = nil,
+        workspaceID: String? = nil,
+        workspaceLabel: String? = nil,
         hostProfileID: UUID? = nil,
         isLiveSession: Bool = false
     ) {
@@ -102,6 +106,8 @@ struct AgentSession: Identifiable {
         self.timeline = timeline
         self.terminalText = terminalText
         self.terminalAddress = terminalAddress
+        self.workspaceID = workspaceID
+        self.workspaceLabel = workspaceLabel
         self.hostProfileID = hostProfileID
         self.isLiveSession = isLiveSession
     }
@@ -159,6 +165,8 @@ struct AgentSession: Identifiable {
             timeline: timeline,
             terminalText: terminalText,
             terminalAddress: terminal.address,
+            workspaceID: terminal.labels?["herdr.workspace_id"],
+            workspaceLabel: terminal.labels?["herdr.workspace_label"],
             hostProfileID: hostProfileID,
             isLiveSession: true
         )

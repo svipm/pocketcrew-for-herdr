@@ -2,6 +2,7 @@ import Foundation
 
 enum LiveHerdrCLIConnectionError: Error, LocalizedError {
     case agentBlocked(String)
+    case invalidAgentName
     case forceNotSupported
     case invalidOutput
     case outputTooLarge
@@ -14,6 +15,8 @@ enum LiveHerdrCLIConnectionError: Error, LocalizedError {
             return detail.isEmpty
                 ? "Herdr Agent 正在等待你处理确认或问题，请先在 Herdr 中完成处理。"
                 : "Herdr Agent 正在等待你处理确认或问题：\(detail)"
+        case .invalidAgentName:
+            return "Agent 名称需以小写字母开头，仅包含小写字母、数字、下划线或连字符（最长 32 位）。"
         case .forceNotSupported:
             return "Herdr CLI 不支持强制向等待确认的 Agent 发送消息，请先在 Herdr 中处理它的请求。"
         case .invalidOutput:
@@ -33,6 +36,7 @@ final class LiveHerdrCLIConnection: LiveAgentConnection {
     let profile: HostProfile
     let serverName = "Herdr"
     private(set) var serverVersion = ""
+    private(set) var knownWorkspaces: [HerdrCLIWorkspace] = []
 
     private let sshManager: SSHClientSessionManager
     private let maximumOutputBytes = 8 * 1024 * 1024
@@ -46,6 +50,7 @@ final class LiveHerdrCLIConnection: LiveAgentConnection {
     var isLive: Bool { true }
     var supportsInteractiveKeys: Bool { true }
     var supportsFocusAgent: Bool { true }
+    var supportsAgentManagement: Bool { true }
 
     static func connect(
         profile: HostProfile,
@@ -110,6 +115,54 @@ final class LiveHerdrCLIConnection: LiveAgentConnection {
 
     func focusTerminal(_ address: String) async throws {
         _ = try await execute(["agent", "focus", address])
+    }
+
+    func launchAgent(_ request: LaunchAgentRequest) async throws -> String {
+        let trimmedName = request.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard LaunchAgentRequest.isValidAgentName(trimmedName) else {
+            throw LiveHerdrCLIConnectionError.invalidAgentName
+        }
+
+        let trimmedCWD = request.cwd?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var createArgs: [String]
+        if let workspaceID = request.workspaceID?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !workspaceID.isEmpty {
+            createArgs = ["tab", "create", "--workspace", workspaceID, "--no-focus"]
+        } else {
+            createArgs = ["workspace", "create", "--no-focus"]
+        }
+        if let trimmedCWD, !trimmedCWD.isEmpty {
+            createArgs += ["--cwd", trimmedCWD]
+        }
+
+        let createdData = try await execute(createArgs, timeoutSeconds: 20)
+        let createdPane = try HerdrCLICreatedPaneResponse.decode(data: createdData)
+
+        let startData = try await execute(
+            ["agent", "start", trimmedName, "--kind", request.kind.rawValue, "--pane", createdPane.paneID, "--timeout", "30000"],
+            timeoutSeconds: 40
+        )
+        let startedPaneID: String
+        if let started = try? HerdrCLIStartedAgentResponse.decode(data: startData) {
+            startedPaneID = started.agent.paneID
+        } else {
+            startedPaneID = createdPane.paneID
+        }
+
+        if let initialPrompt = request.initialPrompt?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !initialPrompt.isEmpty {
+            _ = try await execute(["agent", "prompt", startedPaneID, initialPrompt], timeoutSeconds: 20)
+        }
+
+        return startedPaneID
+    }
+
+    func renameAgent(_ address: String, to name: String) async throws {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard LaunchAgentRequest.isValidAgentName(trimmed) else {
+            throw LiveHerdrCLIConnectionError.invalidAgentName
+        }
+        _ = try await execute(["agent", "rename", address, trimmed])
     }
 
     func send(_ message: String, to session: AgentSession, force: Bool) async throws -> SendDeliveryReceipt {
@@ -184,10 +237,12 @@ final class LiveHerdrCLIConnection: LiveAgentConnection {
 
     private func loadSnapshot() async throws -> HerdrCLISnapshot {
         let data = try await execute(["api", "snapshot"])
-        return try HerdrCLISnapshot.decode(data: data)
+        let snapshot = try HerdrCLISnapshot.decode(data: data)
+        knownWorkspaces = snapshot.workspaces
+        return snapshot
     }
 
-    private func execute(_ arguments: [String]) async throws -> Data {
+    private func execute(_ arguments: [String], timeoutSeconds: Int = 20) async throws -> Data {
         let command = HerdrCLICommandBuilder.command(
             executable: profile.effectiveHerdrCommand,
             arguments: arguments,
@@ -196,7 +251,7 @@ final class LiveHerdrCLIConnection: LiveAgentConnection {
         let stream = try await sshManager.openExecByteStream(command: command)
         let timeoutTask = Task {
             do {
-                try await Task.sleep(for: .seconds(20))
+                try await Task.sleep(for: .seconds(timeoutSeconds))
                 await stream.close()
                 return true
             } catch {

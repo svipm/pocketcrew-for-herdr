@@ -100,13 +100,150 @@ struct HerdrCLISnapshot: Codable, Equatable, Sendable {
     }
 }
 
+/// Supported coding agents that `herdr agent start --kind <kind>` can launch.
+enum HerdrAgentKind: String, CaseIterable, Identifiable, Codable, Sendable {
+    case codex
+    case claude
+    case agy
+    case gemini
+    case opencode
+    case cursor
+    case amp
+    case grok
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .codex: return "Codex"
+        case .claude: return "Claude Code"
+        case .agy: return "Antigravity"
+        case .gemini: return "Gemini CLI"
+        case .opencode: return "OpenCode"
+        case .cursor: return "Cursor"
+        case .amp: return "Amp"
+        case .grok: return "Grok"
+        }
+    }
+}
+
+/// Request payload for launching a new Herdr agent in a new tab or workspace.
+struct LaunchAgentRequest: Equatable, Sendable {
+    let name: String
+    let kind: HerdrAgentKind
+    let workspaceID: String?
+    let cwd: String?
+    let initialPrompt: String?
+
+    /// Validates that `name` matches Herdr's `[a-z][a-z0-9_-]{0,31}` requirement.
+    static func isValidAgentName(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 32 else { return false }
+        let scalars = Array(trimmed.unicodeScalars)
+        guard let first = scalars.first, first >= "a", first <= "z" else { return false }
+        return scalars.allSatisfy { scalar in
+            (scalar >= "a" && scalar <= "z")
+                || (scalar >= "0" && scalar <= "9")
+                || scalar == "_"
+                || scalar == "-"
+        }
+    }
+
+    static func defaultName(for kind: HerdrAgentKind) -> String {
+        let suffix = String(UUID().uuidString.lowercased().prefix(6))
+        return "\(kind.rawValue)-\(suffix)"
+    }
+}
+
+/// Minimal pane creation envelope emitted by `herdr tab create`, `herdr workspace create`, or `herdr pane split`.
+struct HerdrCLICreatedPaneResponse: Decodable, Equatable, Sendable {
+    let paneID: String
+
+    enum CodingKeys: String, CodingKey {
+        case result
+        case rootPane = "root_pane"
+        case pane
+        case paneID = "pane_id"
+    }
+
+    static func decode(data: Data) throws -> HerdrCLICreatedPaneResponse {
+        try JSONDecoder().decode(HerdrCLICreatedPaneResponse.self, from: data)
+    }
+
+    init(paneID: String) {
+        self.paneID = paneID
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if let direct = try container.decodeIfPresent(String.self, forKey: .paneID) {
+            paneID = direct
+            return
+        }
+        if container.contains(.rootPane) {
+            let nested = try container.superDecoder(forKey: .rootPane)
+            paneID = try HerdrCLICreatedPaneResponse(from: nested).paneID
+            return
+        }
+        if container.contains(.pane) {
+            let nested = try container.superDecoder(forKey: .pane)
+            paneID = try HerdrCLICreatedPaneResponse(from: nested).paneID
+            return
+        }
+        if container.contains(.result) {
+            let nested = try container.superDecoder(forKey: .result)
+            paneID = try HerdrCLICreatedPaneResponse(from: nested).paneID
+            return
+        }
+        throw DecodingError.keyNotFound(
+            CodingKeys.paneID,
+            DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Missing pane_id in Herdr CLI response")
+        )
+    }
+}
+
+/// Decodes `herdr agent start` responses (`{"result":{"type":"agent_started","agent":{...}}}`).
+struct HerdrCLIStartedAgentResponse: Decodable, Equatable, Sendable {
+    let agent: HerdrCLIAgent
+
+    enum CodingKeys: String, CodingKey {
+        case result
+        case agent
+    }
+
+    static func decode(data: Data) throws -> HerdrCLIStartedAgentResponse {
+        try JSONDecoder().decode(HerdrCLIStartedAgentResponse.self, from: data)
+    }
+
+    init(agent: HerdrCLIAgent) {
+        self.agent = agent
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if container.contains(.result) {
+            let nested = try container.superDecoder(forKey: .result)
+            agent = try HerdrCLIStartedAgentResponse(from: nested).agent
+            return
+        }
+        agent = try container.decode(HerdrCLIAgent.self, forKey: .agent)
+    }
+}
+
 /// A workspace entry from the public Herdr snapshot schema.
-struct HerdrCLIWorkspace: Codable, Equatable, Sendable {
+struct HerdrCLIWorkspace: Codable, Equatable, Identifiable, Sendable {
     let workspaceID: String
     let label: String?
     let number: Int?
     let agentStatus: String?
     let focused: Bool?
+
+    var id: String { workspaceID }
+
+    var displayLabel: String {
+        let trimmed = label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? workspaceID : trimmed
+    }
 
     enum CodingKeys: String, CodingKey {
         case workspaceID = "workspace_id"

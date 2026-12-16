@@ -30,10 +30,12 @@ struct PendingForceSend: Identifiable, Equatable {
 @MainActor
 final class InboxStore: ObservableObject {
     @Published private(set) var sessions = AgentSession.sampleData()
+    @Published private(set) var workspaces: [HerdrCLIWorkspace] = []
     @Published private(set) var savedProfiles: [HostProfile] = []
     @Published private(set) var activeProfile: HostProfile?
     @Published private(set) var connectionState: ConnectionState = .preview
     @Published private(set) var isRefreshing = false
+    @Published private(set) var isLaunchingAgent = false
     @Published private(set) var isReconnecting = false
     @Published private(set) var lastRefreshError: String?
     @Published private(set) var lastSyncedAt: Date?
@@ -77,6 +79,10 @@ final class InboxStore: ObservableObject {
 
     var supportsFocusAgent: Bool {
         liveConnection?.supportsFocusAgent ?? false
+    }
+
+    var supportsAgentManagement: Bool {
+        liveConnection?.supportsAgentManagement ?? false
     }
 
     var activeBackendTitle: String {
@@ -270,6 +276,7 @@ final class InboxStore: ObservableObject {
     }
 
     private func applyTerminalList(_ list: HerdrTerminalListResult, from connection: any LiveAgentConnection) {
+        workspaces = connection.knownWorkspaces
         let existingByAddress: [String: AgentSession] = Dictionary(
             uniqueKeysWithValues: sessions.compactMap { session in
                 guard let addr = session.terminalAddress else { return nil }
@@ -347,6 +354,46 @@ final class InboxStore: ObservableObject {
             notice = "已在电脑上的 Herdr 中聚焦到 \(address)。"
         } catch {
             notice = "聚焦 Agent 失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// Launches a new Herdr Agent and returns the newly created session's UUID if discovered in snapshot.
+    func launchAgent(_ request: LaunchAgentRequest) async -> UUID? {
+        await reconnectActiveHostIfNeeded()
+        guard let liveConnection else {
+            notice = "请先连接到运行 Herdr CLI 的电脑。"
+            return nil
+        }
+
+        isLaunchingAgent = true
+        defer { isLaunchingAgent = false }
+
+        do {
+            let paneID = try await liveConnection.launchAgent(request)
+            await refreshSessions(silent: true)
+            let createdID = sessions.first(where: { $0.terminalAddress == paneID })?.id
+            notice = "已启动 \(request.kind.displayName)（\(request.name) · \(paneID)）。"
+            return createdID
+        } catch {
+            notice = "启动新 Agent 失败：\(error.localizedDescription)"
+            return nil
+        }
+    }
+
+    func renameSession(id: UUID, to newName: String) async {
+        await reconnectActiveHostIfNeeded()
+        guard let liveConnection,
+              let session = session(id: id),
+              let address = session.terminalAddress else {
+            return
+        }
+
+        do {
+            try await liveConnection.renameAgent(address, to: newName)
+            await refreshSessions(silent: true)
+            notice = "已将 Agent 重命名为 \(newName)。"
+        } catch {
+            notice = "重命名 Agent 失败：\(error.localizedDescription)"
         }
     }
 
@@ -503,6 +550,7 @@ final class InboxStore: ObservableObject {
         }
         lastRefreshError = nil
         lastSyncedAt = nil
+        workspaces = []
         connectionState = .preview
         if keepPreviewData {
             sessions = AgentSession.sampleData()

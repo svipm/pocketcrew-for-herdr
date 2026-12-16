@@ -62,6 +62,8 @@ protocol LiveAgentConnection: AgentConnection {
     var serverVersion: String { get }
     var supportsInteractiveKeys: Bool { get }
     var supportsFocusAgent: Bool { get }
+    var supportsAgentManagement: Bool { get }
+    var knownWorkspaces: [HerdrCLIWorkspace] { get }
     var isTransportActive: Bool { get async }
 
     func listTerminals(includeFinished: Bool) async throws -> HerdrTerminalListResult
@@ -69,6 +71,8 @@ protocol LiveAgentConnection: AgentConnection {
     func interruptTerminal(_ address: String) async throws
     func sendKeys(_ keys: [AgentLogicalKey], to address: String) async throws
     func focusTerminal(_ address: String) async throws
+    func launchAgent(_ request: LaunchAgentRequest) async throws -> String
+    func renameAgent(_ address: String, to name: String) async throws
     func openRemoteScreen(vncPassword: String?) async throws -> RemoteScreenSession
     func close() async
 }
@@ -76,6 +80,8 @@ protocol LiveAgentConnection: AgentConnection {
 extension LiveAgentConnection {
     var supportsInteractiveKeys: Bool { false }
     var supportsFocusAgent: Bool { false }
+    var supportsAgentManagement: Bool { false }
+    var knownWorkspaces: [HerdrCLIWorkspace] { [] }
 
     func sendKeys(_ keys: [AgentLogicalKey], to address: String) async throws {
         if keys == [.ctrlC] {
@@ -86,6 +92,14 @@ extension LiveAgentConnection {
     }
 
     func focusTerminal(_ address: String) async throws {
+        throw LiveHerdrConnectionError.unsupportedControlAction
+    }
+
+    func launchAgent(_ request: LaunchAgentRequest) async throws -> String {
+        throw LiveHerdrConnectionError.unsupportedControlAction
+    }
+
+    func renameAgent(_ address: String, to name: String) async throws {
         throw LiveHerdrConnectionError.unsupportedControlAction
     }
 }
