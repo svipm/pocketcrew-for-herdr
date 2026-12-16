@@ -26,7 +26,7 @@ private enum InboxLayout: String, CaseIterable, Identifiable {
 
 struct InboxView: View {
     @EnvironmentObject private var inbox: InboxStore
-    @Environment(.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var filter: InboxFilter = .all
     @State private var layout: InboxLayout = .cards
     @State private var query = ""
@@ -47,6 +47,10 @@ struct InboxView: View {
 
     private var waitingCount: Int { inbox.sessions.filter { $0.status == .needsYou }.count }
     private var runningCount: Int { inbox.sessions.filter { $0.status == .running }.count }
+
+    private func layoutSymbol(for option: InboxLayout) -> String {
+        option == .cards ? "square.grid.2x2.fill" : "list.bullet"
+    }
 
     var body: some View {
         NavigationStack {
@@ -224,7 +228,7 @@ struct InboxView: View {
                             Button {
                                 withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) { layout = option }
                             } label: {
-                                Image(systemName: option == .cards ? "square.grid.2x2.fill" : "list.bullet")
+                                Image(systemName: layoutSymbol(for: option))
                                     .font(.system(size: 14, weight: .semibold))
                                     .foregroundStyle(layout == option ? PocketPalette.accent : PocketPalette.muted)
                                     .frame(width: 37, height: 35)
