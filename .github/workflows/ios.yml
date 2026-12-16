@@ -2,46 +2,44 @@ name: iOS
 
 on:
   push:
-    pull_request:
+  pull_request:
 
-    jobs:
-      test:
-          runs-on: xcode-27
-              steps:
-                    - uses: actions/checkout@v4
-                          - uses: maxim-lobanov/setup-xcode@v1
-                                  with:
-                                            xcode-version: '27.2'
-                                                  - name: Install XcodeGen
-                                                          run: brew install xcodegen
-                                                                - name: Generate Xcode project
-                                                                        run: xcodegen generate
-                                                                              - name: Test iOS app
-                                                                                      run: xcodebuild test -scheme PocketCrew -destination 'platform=iOS Simulator,name=iPhone 18 Pro,OS=27.2' CODE_SIGNING_ALLOWED=NO
+jobs:
+  test:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '27.2'
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate Xcode project
+        run: xcodegen generate
+      - name: Test iOS app
+        run: xcodebuild test -scheme PocketCrew -destination 'platform=iOS Simulator,name=iPhone 18 Pro,OS=27.2' CODE_SIGNING_ALLOWED=NO
 
-                                                                                        ipa:
-                                                                                            runs-on: xcode-27
-                                                                                                steps:
-                                                                                                      - uses: actions/checkout@v4
-                                                                                                            - uses: maxim-lobanov/setup-xcode@v1
-                                                                                                                    with:
-                                                                                                                              xcode-version: '27.2'
-                                                                                                                                    - name: Install XcodeGen
-                                                                                                                                            run: brew install xcodegen
-                                                                                                                                                  - name: Generate Xcode project
-                                                                                                                                                          run: xcodegen generate
-                                                                                                                                                                - name: Archive unsigned iOS app
-                                                                                                                                                                        run: xcodebuild archive -scheme PocketCrew -configuration Release -destination 'generic/platform=iOS' -archivePath build/PocketCrew.xcarchive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
-                                                                                                                                                                              - name: Package unsigned IPA
-                                                                                                                                                                                      run: |
-                                                                                                                                                                                                mkdir -p build/ipa/Payload
-                                                                                                                                                                                                          cp -R build/PocketCrew.xcarchive/Products/Applications/PocketCrew.app build/ipa/Payload/
-                                                                                                                                                                                                                    cd build/ipa
-                                                                                                                                                                                                                              zip -r ../PocketCrew-iOS27-unsigned.ipa Payload
-                                                                                                                                                                                                                                    - uses: actions/upload-artifact@v4
-                                                                                                                                                                                                                                            with:
-                                                                                                                                                                                                                                                      name: PocketCrew-iOS27-unsigned-IPA
-                                                                                                                                                                                                                                                                path: build/PocketCrew-iOS27-unsigned.ipa
-                                                                                                                                                                                                                                                                          if-no-files-found: error
-                                                                                                                                                                                                                                                                          
-                                                                                                                                                                                                                                                                          
+  ipa:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '27.2'
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate Xcode project
+        run: xcodegen generate
+      - name: Archive unsigned iOS app
+        run: xcodebuild archive -scheme PocketCrew -configuration Release -destination 'generic/platform=iOS' -archivePath build/PocketCrew.xcarchive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p build/ipa/Payload
+          cp -R build/PocketCrew.xcarchive/Products/Applications/PocketCrew.app build/ipa/Payload/
+          cd build/ipa
+          zip -r ../PocketCrew-iOS27-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PocketCrew-iOS27-unsigned-IPA
+          path: build/PocketCrew-iOS27-unsigned.ipa
+          if-no-files-found: error
