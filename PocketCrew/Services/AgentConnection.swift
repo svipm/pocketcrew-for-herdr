@@ -12,7 +12,7 @@ protocol AgentConnection {
 
 @MainActor
 final class DemoAgentConnection: AgentConnection {
-    let displayName = "Preview only"
+    let displayName = "本机预览"
     let isLive = false
 
     func send(_ message: String, to session: AgentSession) async throws {

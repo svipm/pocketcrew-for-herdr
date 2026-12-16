@@ -43,9 +43,9 @@ enum HostProfileError: Error, LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .invalidFields:
-            return "Enter a host name, user name, and valid port."
+            return "请输入主机名、用户名和有效端口。"
         case .hostKeyChanged(let expected, let received):
-            return "The SSH host key changed (saved: \(expected), received: \(received)). Verify the computer before updating its saved key."
+            return "SSH 主机密钥与已保存的值不一致（已保存：\(expected)，当前：\(received)）。请先核实电脑身份，再更新密钥。"
         }
     }
 }

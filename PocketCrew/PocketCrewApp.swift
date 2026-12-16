@@ -9,6 +9,7 @@ struct PocketCrewApp: App {
             InboxView()
                 .environmentObject(inbox)
                 .tint(PocketPalette.accent)
+                .environment(\.locale, Locale(identifier: "zh_CN"))
         }
     }
 }

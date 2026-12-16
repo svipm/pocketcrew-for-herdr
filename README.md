@@ -1,5 +1,7 @@
 # PocketCrew for Herdr
 
+当前预览版本：**0.0.1**。iPhone 界面为简体中文，使用原生 SwiftUI 与 iOS 27 Liquid Glass 控件。
+
 An iOS-native companion concept for triaging and replying to coding agents running on a user's own computer. The first milestone focuses on an inbox-first, chat-friendly interface with a terminal view always one tap away.
 
 ## Product choices
@@ -15,7 +17,7 @@ Comparable projects already cover this use case: [Herdr Mobile](https://github.c
 
 ## Current state
 
-This is a **local interactive UI prototype**. It includes sample sessions, inbox filters, session timelines, a message composer, a terminal snapshot, and a connection setup screen. Demo messages stay on the device; no SSH connection is attempted, and no message is sent to a computer yet. The Herdr Core layer now includes bounded newline framing, JSON value encoding, typed terminal and status models, and a request/response JSON-RPC client with response matching, timeouts, cancellation, and notification delivery.
+This is a **local interactive UI prototype** (version 0.0.1). Its iPhone interface uses Simplified Chinese and native iOS 27 SwiftUI controls, including Liquid Glass for interactive controls. It includes sample sessions, inbox filters, session timelines, a message composer, a terminal snapshot, and a connection setup screen. Demo messages stay on the device; no SSH connection is attempted, and no message is sent to a computer yet. The Herdr Core layer now includes bounded newline framing, JSON value encoding, typed terminal and status models, and a request/response JSON-RPC client with response matching, timeouts, cancellation, and notification delivery.
 
 The setup screen can save host profiles and SSH passwords or unencrypted OpenSSH private keys. Host details are stored locally and credentials are stored in Keychain. SSH host verification and the Herdr connection are not active yet, so saved profiles are not connected or tested. Live terminal data and message sending are not implemented. A macOS CI workflow is configured to run the iOS unit tests.
 

@@ -29,12 +29,12 @@ final class InboxStore: ObservableObject {
         do {
             try await connection.send(trimmed, to: sessions[index])
             if connection.isLive {
-                notice = "Message sent to \(sessions[index].computer)."
+                notice = "已发送到 \(sessions[index].computer)。"
             } else {
-                notice = "Preview only — this message stayed on this device."
+                notice = "预览模式：消息仅保存在这台设备，没有发送到电脑。"
             }
         } catch {
-            notice = "Could not send message: \(error.localizedDescription)"
+            notice = "发送消息失败：\(error.localizedDescription)"
         }
     }
 

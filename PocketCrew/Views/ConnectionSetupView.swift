@@ -2,8 +2,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 private enum SSHCredentialEntryMode: String, CaseIterable, Identifiable {
-    case password = "Password"
-    case privateKey = "Private key"
+    case password = "密码"
+    case privateKey = "私钥"
 
     var id: String { rawValue }
 }
@@ -28,16 +28,16 @@ struct ConnectionSetupView: View {
     var body: some View {
         Form {
             Section {
-                Label("Direct connection", systemImage: "lock.shield")
+                Label("直接连接电脑", systemImage: "lock.shield")
                     .font(.headline)
                     .foregroundStyle(PocketPalette.accent)
-                Text("PocketCrew is designed to connect straight to your computer. No PocketCrew account or hosted relay is part of this setup.")
+                Text("PocketCrew 计划通过 SSH 直接连接你的电脑，无需 PocketCrew 账号或云端中转。当前版本尚未启用实际连接。")
                     .font(.subheadline)
                     .foregroundStyle(PocketPalette.muted)
             }
 
             if !profiles.isEmpty {
-                Section("Saved computers") {
+                Section("已保存的电脑") {
                     ForEach(profiles) { profile in
                         VStack(alignment: .leading, spacing: 4) {
                             Label(profile.name, systemImage: "desktopcomputer")
@@ -45,7 +45,7 @@ struct ConnectionSetupView: View {
                             Text("\(profile.username)@\(profile.hostname):\(profile.port)")
                                 .font(.caption.monospaced())
                                 .foregroundStyle(PocketPalette.muted)
-                            Text("Saved on this device · not connected")
+                            Text("仅保存在本机 · 尚未连接")
                                 .font(.caption2)
                                 .foregroundStyle(PocketPalette.amber)
                         }
@@ -55,38 +55,38 @@ struct ConnectionSetupView: View {
                 }
             }
 
-            Section("Computer details") {
-                TextField("Name (for example, Mac mini)", text: $name)
+            Section("电脑信息") {
+                TextField("电脑名称（例如：工作电脑）", text: $name)
                     .textContentType(.name)
-                TextField("Host name, IP, or Tailscale address", text: $host)
+                TextField("主机名、IP 地址或 Tailscale 地址", text: $host)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
-                TextField("SSH user name", text: $username)
+                TextField("SSH 用户名", text: $username)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                TextField("Port", text: $port)
+                TextField("端口", text: $port)
                     .keyboardType(.numberPad)
             }
 
-            Section("SSH authentication") {
-                Picker("Method", selection: $credentialMode) {
+            Section("SSH 身份验证") {
+                Picker("验证方式", selection: $credentialMode) {
                     ForEach(SSHCredentialEntryMode.allCases) { mode in
                         Text(mode.rawValue).tag(mode)
                     }
                 }
                 switch credentialMode {
                 case .password:
-                    SecureField("SSH password", text: $password)
+                    SecureField("SSH 密码", text: $password)
                         .textContentType(.password)
                 case .privateKey:
                     VStack(alignment: .leading, spacing: 7) {
                         Button {
                             isPickingKey = true
                         } label: {
-                            Label(privateKeyFileName ?? "Choose private key file", systemImage: "key.horizontal")
+                            Label(privateKeyFileName ?? "选择私钥文件", systemImage: "key.horizontal")
                         }
-                        Text("Choose an unencrypted OpenSSH private key. Passphrase protected keys are not supported yet. The key is saved in Keychain.")
+                        Text("请选择未加密的 OpenSSH 私钥。目前暂不支持带密码短语的私钥。私钥将保存在系统钥匙串中。")
                             .font(.caption2)
                             .foregroundStyle(PocketPalette.muted)
                     }
@@ -94,9 +94,9 @@ struct ConnectionSetupView: View {
             }
 
             Section {
-                Label("Configuration only", systemImage: "info.circle")
+                Label("目前仅保存配置", systemImage: "info.circle")
                     .font(.subheadline.weight(.semibold))
-                Text("This saves the host details on this device and puts the credential in Keychain. SSH host verification and the Herdr connection are not active yet, so this does not test or connect to the computer.")
+                Text("电脑信息保存在本机，密码或私钥保存在钥匙串。当前尚未启用 SSH 主机验证和 Herdr 连接，因此保存后不会测试或连接电脑。")
                     .font(.caption)
                     .foregroundStyle(PocketPalette.muted)
             }
@@ -109,7 +109,7 @@ struct ConnectionSetupView: View {
                             ProgressView()
                                 .padding(.trailing, 6)
                         }
-                        Text("Save computer")
+                        Text("保存电脑配置")
                             .fontWeight(.semibold)
                         Spacer()
                     }
@@ -117,7 +117,7 @@ struct ConnectionSetupView: View {
                 .disabled(isSaving || !canSave)
             }
         }
-        .navigationTitle("Add computer")
+        .navigationTitle("添加电脑")
         .navigationBarTitleDisplayMode(.inline)
         .task { await reloadProfiles() }
         .onChange(of: credentialMode) { _, mode in
@@ -132,8 +132,8 @@ struct ConnectionSetupView: View {
         .fileImporter(isPresented: $isPickingKey, allowedContentTypes: [.data], allowsMultipleSelection: false) { result in
             importPrivateKey(result)
         }
-        .alert("Computer setup", isPresented: messageIsPresented) {
-            Button("OK", role: .cancel) { message = nil }
+        .alert("电脑配置", isPresented: messageIsPresented) {
+            Button("好", role: .cancel) { message = nil }
         } message: {
             Text(message ?? "")
         }
@@ -188,9 +188,9 @@ struct ConnectionSetupView: View {
                 host = ""
                 username = ""
                 name = ""
-                message = "Computer details saved on this device. Connection has not been tested."
+                message = "电脑配置已保存在本机。当前版本尚未测试或连接电脑。"
             } catch {
-                message = "Could not save computer details: \(error.localizedDescription)"
+                message = "保存电脑配置失败：\(error.localizedDescription)"
             }
             isSaving = false
         }
@@ -200,7 +200,7 @@ struct ConnectionSetupView: View {
         do {
             profiles = try await profileStore.profiles()
         } catch {
-            message = "Could not load saved computers: \(error.localizedDescription)"
+            message = "读取已保存的电脑失败：\(error.localizedDescription)"
         }
     }
 
@@ -213,13 +213,13 @@ struct ConnectionSetupView: View {
             guard data.count <= 64 * 1024,
                   let key = String(data: data, encoding: .utf8),
                   key.contains("BEGIN OPENSSH PRIVATE KEY") else {
-                message = "Choose an unencrypted OpenSSH private key smaller than 64 KB."
+                message = "请选择小于 64 KB 的未加密 OpenSSH 私钥。"
                 return
             }
             privateKey = key
             privateKeyFileName = url.lastPathComponent
         } catch {
-            message = "Could not read private key: \(error.localizedDescription)"
+            message = "读取私钥失败：\(error.localizedDescription)"
         }
     }
 
@@ -233,7 +233,7 @@ struct ConnectionSetupView: View {
                 }
                 await reloadProfiles()
             } catch {
-                message = "Could not remove computer: \(error.localizedDescription)"
+                message = "删除电脑配置失败：\(error.localizedDescription)"
             }
         }
     }

@@ -13,14 +13,14 @@ struct SessionDetailView: View {
             if let session = inbox.session(id: sessionID) {
                 conversation(session)
             } else {
-                ContentUnavailableView("Session unavailable", systemImage: "questionmark.folder")
+                ContentUnavailableView("会话不可用", systemImage: "questionmark.folder")
             }
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 2) {
-                    Text(inbox.session(id: sessionID)?.title ?? "Session")
+                    Text(inbox.session(id: sessionID)?.title ?? "会话")
                         .font(.subheadline.weight(.semibold))
                     Text(inbox.session(id: sessionID)?.computer ?? "")
                         .font(.caption2)
@@ -32,7 +32,7 @@ struct SessionDetailView: View {
                     Image(systemName: "terminal")
                         .font(.system(size: 16, weight: .semibold))
                 }
-                .accessibilityLabel("View terminal output")
+                .accessibilityLabel("查看终端输出")
             }
         }
         .sheet(isPresented: $showingTerminal) {
@@ -93,20 +93,22 @@ struct SessionDetailView: View {
                 Text(session.computer)
                 Text("·")
                 Image(systemName: "lock.shield")
-                Text("\(inbox.connectionName)")
+                Text(inbox.connectionName)
             }
             .font(.caption2.weight(.medium))
             .foregroundStyle(PocketPalette.muted)
         }
         .padding(15)
-        .background(.ultraThinMaterial)
+        .background(.white.opacity(0.82), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
         .overlay(alignment: .bottom) { Rectangle().fill(PocketPalette.line).frame(height: 1) }
     }
 
     private var composer: some View {
         VStack(spacing: 8) {
             HStack(alignment: .bottom, spacing: 10) {
-                TextField("Message your agent…", text: $draft, axis: .vertical)
+                TextField("给智能体发送消息…", text: $draft, axis: .vertical)
                     .lineLimit(1...5)
                     .focused($composerFocused)
                     .padding(.horizontal, 13)
@@ -120,12 +122,13 @@ struct SessionDetailView: View {
                         .font(.system(size: 16, weight: .bold))
                         .foregroundStyle(.white)
                         .frame(width: 40, height: 40)
-                        .background(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? PocketPalette.muted.opacity(0.5) : PocketPalette.accent, in: Circle())
+                        .glassEffect(.regular.tint(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .gray : PocketPalette.accent), in: .circle)
                 }
+                .buttonStyle(.plain)
                 .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .accessibilityLabel("Send message")
+                .accessibilityLabel("发送消息")
             }
-            Text("Preview mode · this message will not reach your computer")
+            Text("预览模式 · 消息只保存在这台设备，不会发送到电脑")
                 .font(.caption2)
                 .foregroundStyle(PocketPalette.muted)
         }
@@ -174,7 +177,7 @@ private struct TimelineBubble: View {
                         .foregroundStyle(PocketPalette.muted)
                 }
                 .padding(13)
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+                .background(.white.opacity(0.92), in: RoundedRectangle(cornerRadius: 17, style: .continuous))
                 Spacer(minLength: 28)
             }
         case .user:
@@ -209,11 +212,11 @@ private struct TerminalSnapshotView: View {
                     .padding(18)
             }
             .background(Color(red: 0.08, green: 0.10, blue: 0.11))
-            .navigationTitle("Terminal preview")
+            .navigationTitle("终端预览")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
+                    Button("完成") { dismiss() }
                 }
             }
         }
