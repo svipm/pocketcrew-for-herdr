@@ -37,6 +37,34 @@ final class HerdrJSONRPCClientTests: XCTestCase {
             XCTAssertEqual(error as? HerdrJSONRPCError, .notStarted)
         }
     }
+
+    func testIgnoresNonJSONStartupBannerBeforeFirstValidEnvelope() async throws {
+        let transport = LoopbackTransport()
+        let client = HerdrJSONRPCClient(transport: transport)
+        await client.start()
+
+        await transport.emitRawLine(Data("Welcome to PowerShell".utf8))
+        let result = try await client.request(method: "hello")
+        XCTAssertEqual(result, .object(["accepted": .bool(true)]))
+    }
+
+    func testCancelledRequestFailsImmediatelyWithRequestCancelled() async {
+        let transport = SilentTransport()
+        let client = HerdrJSONRPCClient(transport: transport)
+        await client.start()
+
+        let task = Task {
+            try await client.request(method: "hello", timeout: .seconds(30))
+        }
+        task.cancel()
+
+        do {
+            _ = try await task.value
+            XCTFail("Cancelled request should throw.")
+        } catch {
+            XCTAssertEqual(error as? HerdrJSONRPCError, .requestCancelled)
+        }
+    }
 }
 
 private actor LoopbackTransport: HerdrLineTransport {
@@ -68,5 +96,24 @@ private actor LoopbackTransport: HerdrLineTransport {
         continuation.yield(event)
     }
 
+    func emitRawLine(_ data: Data) {
+        continuation.yield(data)
+    }
+
+    func close() async { continuation.finish() }
+}
+
+private actor SilentTransport: HerdrLineTransport {
+    private let stream: AsyncThrowingStream<Data, Error>
+    private let continuation: AsyncThrowingStream<Data, Error>.Continuation
+
+    init() {
+        let pair = AsyncThrowingStream<Data, Error>.makeStream()
+        stream = pair.stream
+        continuation = pair.continuation
+    }
+
+    func incomingLines() async -> AsyncThrowingStream<Data, Error> { stream }
+    func send(_ line: Data) async throws {}
     func close() async { continuation.finish() }
 }

@@ -30,12 +30,13 @@ struct InboxView: View {
     @State private var filter: InboxFilter = .all
     @State private var layout: InboxLayout = .cards
     @State private var query = ""
+    @State private var showingConnectionSetup = false
 
     private var visibleSessions: [AgentSession] {
         inbox.sessions
             .filter { filter.includes($0.status) }
             .filter { session in
-                query.isEmpty || [session.title, session.repository, session.agent, session.computer]
+                query.isEmpty || [session.title, session.repository, session.agent, session.computer, session.branch]
                     .contains { $0.localizedCaseInsensitiveContains(query) }
             }
             .sorted { lhs, rhs in
@@ -55,15 +56,19 @@ struct InboxView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 25) {
+                VStack(alignment: .leading, spacing: 22) {
                     hero
                     attentionCard
+                    searchField
                     filterBar
                     sessionList
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 10)
-                .padding(.bottom, 105)
+                .padding(.bottom, 108)
+            }
+            .refreshable {
+                await inbox.refreshSessions()
             }
             .background {
                 ZStack(alignment: .top) {
@@ -81,15 +86,34 @@ struct InboxView: View {
                 bottomDock
             }
             .toolbar(.hidden, for: .navigationBar)
-            .searchable(text: $query, prompt: "搜索智能体、项目或电脑")
             .alert("操作提示", isPresented: noticeIsPresented) {
                 Button("知道了", role: .cancel) { inbox.dismissNotice() }
             } message: {
                 Text(inbox.notice ?? "")
             }
+            .sheet(item: $inbox.pendingHostKeyApproval) { approval in
+                HostKeyApprovalSheet(
+                    approval: approval,
+                    onApprove: { Task { await inbox.approveHostKeyAndConnect(approval) } },
+                    onCancel: { inbox.rejectHostKeyApproval() }
+                )
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
+            }
+            .fullScreenCover(item: $inbox.activeRemoteScreen) { screen in
+                RemoteDesktopView(session: screen) {
+                    Task { await inbox.closeRemoteScreen() }
+                }
+            }
             .navigationDestination(for: UUID.self) { sessionID in
                 SessionDetailView(sessionID: sessionID)
                     .navigationTransition(.zoom(sourceID: sessionID, in: layoutNamespace))
+            }
+            .navigationDestination(isPresented: $showingConnectionSetup) {
+                ConnectionSetupView()
+            }
+            .task {
+                await inbox.loadSavedProfiles()
             }
         }
         .tint(PocketPalette.accent)
@@ -101,8 +125,8 @@ struct InboxView: View {
     }
 
     private var hero: some View {
-        VStack(alignment: .leading, spacing: 19) {
-            HStack(alignment: .center) {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(alignment: .center, spacing: 10) {
                 HStack(spacing: 11) {
                     Image(systemName: "point.3.connected.trianglepath.dotted")
                         .font(.system(size: 21, weight: .semibold))
@@ -117,23 +141,35 @@ struct InboxView: View {
                         Text("PocketCrew")
                             .font(.system(size: 23, weight: .bold, design: .rounded))
                             .foregroundStyle(PocketPalette.ink)
-                        Text("智能体工作台")
+                        Text("智能体与远程电脑工作台")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(PocketPalette.muted)
                     }
                 }
                 Spacer()
-                NavigationLink {
-                    ConnectionSetupView()
+
+                Button {
+                    Task { await inbox.openRemoteScreen() }
                 } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 17, weight: .semibold))
+                    Image(systemName: "display")
+                        .font(.system(size: 16, weight: .semibold))
+                        .frame(width: 43, height: 43)
+                }
+                .buttonStyle(.glass)
+                .tint(inbox.canOpenRemoteScreen ? PocketPalette.accent : PocketPalette.muted)
+                .accessibilityLabel("打开远程电脑屏幕")
+
+                Button {
+                    showingConnectionSetup = true
+                } label: {
+                    Image(systemName: inbox.savedProfiles.isEmpty ? "plus" : "desktopcomputer")
+                        .font(.system(size: 16, weight: .semibold))
                         .frame(width: 43, height: 43)
                         .contentTransition(.symbolEffect(.replace))
                 }
                 .buttonStyle(.glass)
                 .tint(PocketPalette.accent)
-                .accessibilityLabel("添加电脑")
+                .accessibilityLabel("管理电脑连接")
             }
 
             VStack(alignment: .leading, spacing: 5) {
@@ -145,7 +181,7 @@ struct InboxView: View {
                     .tracking(-0.8)
                     .foregroundStyle(PocketPalette.ink)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("随时查看 Codex 与 Claude Code 会话")
+                Text("通过 Tailscale 直连电脑 · 随时掌控 Agent、终端与桌面")
                     .font(.subheadline)
                     .foregroundStyle(PocketPalette.muted)
             }
@@ -185,6 +221,36 @@ struct InboxView: View {
         .accessibilityElement(children: .combine)
     }
 
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(PocketPalette.muted)
+            TextField("搜索智能体、项目、终端或电脑", text: $query)
+                .font(.subheadline)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(PocketPalette.muted)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清空搜索")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.white.opacity(0.88), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(PocketPalette.line.opacity(0.75), lineWidth: 1)
+        }
+    }
+
     private func attentionMetric(value: Int, title: String, subtitle: String, symbol: String, tint: Color) -> some View {
         HStack(alignment: .top, spacing: 11) {
             Image(systemName: symbol)
@@ -222,6 +288,27 @@ struct InboxView: View {
                         .foregroundStyle(PocketPalette.muted)
                 }
                 Spacer()
+                if inbox.isLive {
+                    Button {
+                        Task { await inbox.refreshSessions() }
+                    } label: {
+                        Group {
+                            if inbox.isRefreshing {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 13, weight: .semibold))
+                            }
+                        }
+                        .frame(width: 35, height: 35)
+                    }
+                    .buttonStyle(.glass)
+                    .tint(PocketPalette.accent)
+                    .disabled(inbox.isRefreshing)
+                    .accessibilityLabel("刷新实时会话")
+                }
+
                 GlassEffectContainer(spacing: 6) {
                     HStack(spacing: 3) {
                         ForEach(InboxLayout.allCases) { option in
@@ -283,8 +370,12 @@ struct InboxView: View {
     private var sessionList: some View {
         LazyVStack(spacing: layout == .cards ? 14 : 9) {
             if visibleSessions.isEmpty {
-                ContentUnavailableView("这里还没有会话", systemImage: "tray", description: Text("试试其他筛选条件或搜索词。"))
-                    .padding(.top, 22)
+                ContentUnavailableView(
+                    inbox.isLive ? "电脑上暂无活跃终端" : "这里还没有会话",
+                    systemImage: "tray",
+                    description: Text(inbox.isLive ? "下拉可刷新 Herdr Core 会话，或打开远程屏幕查看桌面。" : "试试其他筛选条件或搜索词。")
+                )
+                .padding(.top, 22)
             } else {
                 ForEach(visibleSessions) { session in
                     NavigationLink(value: session.id) {
@@ -301,22 +392,109 @@ struct InboxView: View {
 
     private var bottomDock: some View {
         HStack(spacing: 11) {
-            Image(systemName: "iphone.and.arrow.forward")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(PocketPalette.accent)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("预览模式")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(PocketPalette.ink)
-                Text("演示数据仅保存在本机，尚未连接电脑")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(PocketPalette.muted)
-                    .lineLimit(1)
+            switch inbox.connectionState {
+            case .preview:
+                Button {
+                    showingConnectionSetup = true
+                } label: {
+                    HStack(spacing: 11) {
+                        Image(systemName: "iphone.and.arrow.forward")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(PocketPalette.accent)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("预览模式")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(PocketPalette.ink)
+                            Text(inbox.savedProfiles.isEmpty ? "点击添加电脑，通过 Tailscale SSH 连接" : "已保存 \(inbox.savedProfiles.count) 台电脑 · 点击选择连接")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(PocketPalette.muted)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 2)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(PocketPalette.accent)
+                    }
+                }
+                .buttonStyle(.plain)
+
+            case .connecting(let hostName):
+                ProgressView()
+                    .controlSize(.small)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("正在连接 \(hostName)…")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(PocketPalette.ink)
+                    Text("正在进行 SSH 握手与 Herdr Core 协商")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(PocketPalette.muted)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 2)
+
+            case .connected(let hostName, let coreName, let coreVersion):
+                Circle()
+                    .fill(PocketPalette.accent)
+                    .frame(width: 9, height: 9)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("已连接 \(hostName)")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(PocketPalette.ink)
+                        .lineLimit(1)
+                    Text("Herdr \(coreVersion) · \(coreName)")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(PocketPalette.muted)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 2)
+                if inbox.canOpenRemoteScreen {
+                    Button {
+                        Task { await inbox.openRemoteScreen() }
+                    } label: {
+                        Label("屏幕", systemImage: "display")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(PocketPalette.accent, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                Button {
+                    showingConnectionSetup = true
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(PocketPalette.accent)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("连接设置")
+
+            case .failed(let hostName, _):
+                Button {
+                    showingConnectionSetup = true
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 15))
+                            .foregroundStyle(PocketPalette.amber)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("连接 \(hostName) 失败")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(PocketPalette.ink)
+                            Text("点击检查 Tailscale / SSH 配置并重试")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(PocketPalette.muted)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 2)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(PocketPalette.amber)
+                    }
+                }
+                .buttonStyle(.plain)
             }
-            Spacer(minLength: 2)
-            Image(systemName: "info.circle.fill")
-                .font(.system(size: 15))
-                .foregroundStyle(PocketPalette.accent.opacity(0.75))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 11)
@@ -332,6 +510,64 @@ struct InboxView: View {
         .background {
             LinearGradient(colors: [.clear, PocketPalette.canvas.opacity(0.88)], startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea(edges: .bottom)
+        }
+    }
+}
+
+private struct HostKeyApprovalSheet: View {
+    let approval: PendingHostKeyApproval
+    let onApprove: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack(spacing: 12) {
+                    Image(systemName: "key.viewfinder")
+                        .font(.system(size: 26, weight: .semibold))
+                        .foregroundStyle(PocketPalette.accent)
+                        .frame(width: 48, height: 48)
+                        .background(PocketPalette.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("确认 SSH 主机指纹")
+                            .font(.headline)
+                        Text("\(approval.profile.name) · \(approval.profile.hostname):\(approval.profile.port)")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(PocketPalette.muted)
+                    }
+                }
+
+                Text("这是首次连接这台电脑。请在电脑上运行 `ssh-keygen -lf` 核对以下 SHA256 指纹一致后再信任：")
+                    .font(.subheadline)
+                    .foregroundStyle(PocketPalette.ink)
+
+                Text(approval.fingerprint)
+                    .font(.footnote.monospaced().weight(.semibold))
+                    .foregroundStyle(PocketPalette.ink)
+                    .textSelection(.enabled)
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(PocketPalette.canvas, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(PocketPalette.line, lineWidth: 1)
+                    }
+
+                Spacer()
+
+                HStack(spacing: 12) {
+                    Button("取消", role: .cancel, action: onCancel)
+                        .frame(maxWidth: .infinity)
+                        .buttonStyle(.bordered)
+                    Button("信任并连接", action: onApprove)
+                        .frame(maxWidth: .infinity)
+                        .buttonStyle(.borderedProminent)
+                        .tint(PocketPalette.accent)
+                }
+            }
+            .padding(20)
+            .navigationTitle("安全验证")
+            .navigationBarTitleDisplayMode(.inline)
         }
     }
 }
@@ -356,7 +592,7 @@ private struct SessionCard: View {
                 }
                 Spacer(minLength: 2)
                 VStack(alignment: .trailing, spacing: 8) {
-                    StatusBadge(status: session.status)
+                    StatusBadge(status: session.status, rawWord: session.rawStatusWord)
                     Text(session.updatedAt, style: .relative)
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(PocketPalette.muted)
@@ -416,15 +652,24 @@ struct AgentMark: View {
 
 struct StatusBadge: View {
     let status: AgentStatus
+    var rawWord: String? = nil
+
+    private var displayTitle: String {
+        if let rawWord, !rawWord.isEmpty, rawWord.lowercased() != status.rawValue.lowercased() {
+            return "\(status.localizedTitle) · \(rawWord)"
+        }
+        return status.localizedTitle
+    }
 
     var body: some View {
-        Label(status.localizedTitle, systemImage: status.symbol)
+        Label(displayTitle, systemImage: status.symbol)
             .font(.system(size: 10, weight: .bold))
             .foregroundStyle(status.color)
             .padding(.horizontal, 9)
             .padding(.vertical, 6)
             .background(status.color.opacity(0.10), in: .capsule)
-            .accessibilityLabel("状态：\(status.localizedTitle)")
+            .lineLimit(1)
+            .accessibilityLabel("状态：\(displayTitle)")
     }
 }
 

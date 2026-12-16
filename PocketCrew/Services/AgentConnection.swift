@@ -1,13 +1,17 @@
 import Foundation
 
-/// Boundary between the SwiftUI app and a future direct Herdr Core transport.
-/// The current implementation is deliberately local-only; it does not claim
-/// that a prompt has been delivered to a computer.
+struct SendDeliveryReceipt: Sendable, Equatable {
+    let summary: String
+    let turn: UInt64?
+    let reportedStatus: String?
+}
+
+/// Boundary between the SwiftUI app and a direct Herdr Core transport.
 @MainActor
 protocol AgentConnection {
     var displayName: String { get }
     var isLive: Bool { get }
-    func send(_ message: String, to session: AgentSession) async throws
+    func send(_ message: String, to session: AgentSession, force: Bool) async throws -> SendDeliveryReceipt
 }
 
 @MainActor
@@ -15,7 +19,11 @@ final class DemoAgentConnection: AgentConnection {
     let displayName = "本机预览"
     let isLive = false
 
-    func send(_ message: String, to session: AgentSession) async throws {
-        // The prototype keeps the message in its local timeline only.
+    func send(_ message: String, to session: AgentSession, force: Bool) async throws -> SendDeliveryReceipt {
+        SendDeliveryReceipt(
+            summary: "预览模式：消息仅保存在这台设备，没有发送到电脑。",
+            turn: nil,
+            reportedStatus: nil
+        )
     }
 }

@@ -3,11 +3,17 @@ import Foundation
 actor HostProfileStore {
     private let defaults: UserDefaults
     private let storageKey: String
+    private let activeProfileStorageKey: String
     private var cachedProfiles: [HostProfile]?
 
-    init(defaults: UserDefaults = .standard, storageKey: String = "pocketcrew.hostProfiles") {
+    init(
+        defaults: UserDefaults = .standard,
+        storageKey: String = "pocketcrew.hostProfiles",
+        activeProfileStorageKey: String = "pocketcrew.activeHostProfileID"
+    ) {
         self.defaults = defaults
         self.storageKey = storageKey
+        self.activeProfileStorageKey = activeProfileStorageKey
     }
 
     func profiles() throws -> [HostProfile] {
@@ -19,6 +25,10 @@ actor HostProfileStore {
         let decoded = try JSONDecoder().decode([HostProfile].self, from: data)
         cachedProfiles = decoded
         return decoded
+    }
+
+    func profile(id: UUID) throws -> HostProfile? {
+        try profiles().first(where: { $0.id == id })
     }
 
     func save(_ profile: HostProfile) throws {
@@ -34,6 +44,22 @@ actor HostProfileStore {
 
     func remove(id: UUID) throws {
         try persist(try profiles().filter { $0.id != id })
+        if activeProfileID() == id {
+            setActiveProfileID(nil)
+        }
+    }
+
+    func activeProfileID() -> UUID? {
+        guard let raw = defaults.string(forKey: activeProfileStorageKey) else { return nil }
+        return UUID(uuidString: raw)
+    }
+
+    func setActiveProfileID(_ id: UUID?) {
+        if let id {
+            defaults.set(id.uuidString, forKey: activeProfileStorageKey)
+        } else {
+            defaults.removeObject(forKey: activeProfileStorageKey)
+        }
     }
 
     /// Checks the presented key without silently changing the saved trust decision.
@@ -60,6 +86,16 @@ actor HostProfileStore {
             throw HostProfileError.invalidFields
         }
         current[index].trustedHostKeyFingerprint = fingerprint
+        try persist(current)
+    }
+
+    /// Clears a saved host key fingerprint so the next connection requires fresh approval.
+    func resetHostKey(for profileID: UUID) throws {
+        var current = try profiles()
+        guard let index = current.firstIndex(where: { $0.id == profileID }) else {
+            throw HostProfileError.invalidFields
+        }
+        current[index].trustedHostKeyFingerprint = nil
         try persist(current)
     }
 

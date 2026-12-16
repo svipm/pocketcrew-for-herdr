@@ -27,22 +27,48 @@ struct SessionDetailView: View {
                         .foregroundStyle(PocketPalette.muted)
                 }
             }
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    Task { await inbox.openRemoteScreen() }
+                } label: {
+                    Image(systemName: "display")
+                        .font(.system(size: 15, weight: .semibold))
+                }
+                .accessibilityLabel("打开远程电脑屏幕")
+
                 Button { showingTerminal = true } label: {
                     Image(systemName: "terminal")
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.system(size: 15, weight: .semibold))
                 }
                 .accessibilityLabel("查看终端输出")
             }
         }
         .sheet(isPresented: $showingTerminal) {
-            if let session = inbox.session(id: sessionID) {
-                TerminalSnapshotView(session: session)
-                    .presentationDetents([.medium, .large])
-                    .presentationDragIndicator(.visible)
+            TerminalSnapshotView(sessionID: sessionID)
+                .environmentObject(inbox)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+        .alert(
+            "会话正在运行",
+            isPresented: forceSendAlertPresented,
+            presenting: inbox.pendingForceSend
+        ) { _ in
+            Button("取消", role: .cancel) { inbox.cancelForceSend() }
+            Button("仍要强制发送", role: .destructive) {
+                Task { await inbox.confirmForceSend() }
             }
+        } message: { pending in
+            Text("Herdr Core 报告“\(pending.sessionTitle)”当前处于阻塞状态（\(pending.reason)）。确认要以 force 模式发送这条消息吗？")
         }
         .background(PocketPalette.canvas.ignoresSafeArea())
+    }
+
+    private var forceSendAlertPresented: Binding<Bool> {
+        Binding(
+            get: { inbox.pendingForceSend?.sessionID == sessionID },
+            set: { if !$0 { inbox.cancelForceSend() } }
+        )
     }
 
     private func conversation(_ session: AgentSession) -> some View {
@@ -67,7 +93,7 @@ struct SessionDetailView: View {
                 }
             }
 
-            composer
+            composer(session)
         }
         .background(PocketPalette.canvas)
     }
@@ -85,7 +111,7 @@ struct SessionDetailView: View {
                         .foregroundStyle(PocketPalette.muted)
                 }
                 Spacer()
-                StatusBadge(status: session.status)
+                StatusBadge(status: session.status, rawWord: session.rawStatusWord)
             }
 
             HStack(spacing: 6) {
@@ -105,7 +131,7 @@ struct SessionDetailView: View {
         .overlay(alignment: .bottom) { Rectangle().fill(PocketPalette.line).frame(height: 1) }
     }
 
-    private var composer: some View {
+    private func composer(_ session: AgentSession) -> some View {
         VStack(spacing: 8) {
             HStack(alignment: .bottom, spacing: 10) {
                 TextField("给智能体发送消息…", text: $draft, axis: .vertical)
@@ -128,7 +154,7 @@ struct SessionDetailView: View {
                 .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .accessibilityLabel("发送消息")
             }
-            Text("预览模式 · 消息只保存在这台设备，不会发送到电脑")
+            Text(inbox.isLive ? "SSH 直连 \(session.computer) · 通过 Herdr Core 发送" : "预览模式 · 消息只保存在这台设备，不会发送到电脑")
                 .font(.caption2)
                 .foregroundStyle(PocketPalette.muted)
         }
@@ -199,26 +225,79 @@ private struct TimelineBubble: View {
 }
 
 private struct TerminalSnapshotView: View {
-    let session: AgentSession
+    @EnvironmentObject private var inbox: InboxStore
+    let sessionID: UUID
     @Environment(\.dismiss) private var dismiss
+    @State private var isLoading = false
+    @State private var confirmInterrupt = false
+
+    private var session: AgentSession? {
+        inbox.session(id: sessionID)
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView([.horizontal, .vertical]) {
-                Text(session.terminalText)
+                Text(session?.terminalText ?? "")
                     .font(.system(size: 13, weight: .regular, design: .monospaced))
                     .foregroundStyle(Color(red: 0.85, green: 0.90, blue: 0.86))
+                    .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(18)
             }
             .background(Color(red: 0.08, green: 0.10, blue: 0.11))
-            .navigationTitle("终端预览")
+            .navigationTitle(session?.terminalAddress.map { "终端 \($0)" } ?? "终端预览")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if inbox.isLive {
+                    ToolbarItemGroup(placement: .topBarLeading) {
+                        Button {
+                            Task { await refresh() }
+                        } label: {
+                            if isLoading {
+                                ProgressView()
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                        }
+                        .disabled(isLoading)
+                        .accessibilityLabel("刷新终端输出")
+
+                        Button(role: .destructive) {
+                            confirmInterrupt = true
+                        } label: {
+                            Text("Ctrl+C")
+                                .font(.caption.monospaced().weight(.semibold))
+                        }
+                        .accessibilityLabel("发送中断信号")
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") { dismiss() }
                 }
             }
+            .task {
+                if inbox.isLive {
+                    await refresh()
+                }
+            }
+            .alert("发送中断信号？", isPresented: $confirmInterrupt) {
+                Button("取消", role: .cancel) {}
+                Button("发送 Ctrl+C", role: .destructive) {
+                    Task {
+                        await inbox.interruptSession(id: sessionID)
+                        await refresh()
+                    }
+                }
+            } message: {
+                Text("将向该远程终端发送 Ctrl+C，可能中止正在运行的任务。")
+            }
         }
+    }
+
+    private func refresh() async {
+        isLoading = true
+        await inbox.refreshTerminalOutput(for: sessionID)
+        isLoading = false
     }
 }

@@ -14,11 +14,11 @@ enum KeychainCredentialError: Error, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .unexpectedStatus(let status):
-            return "Keychain operation failed (status \(status))."
+            return "钥匙串操作失败（错误码 \(status)）。"
         case .itemNotFound:
-            return "No credential is saved for this computer."
+            return "未找到这台电脑已保存的凭据。"
         case .invalidCredentialData:
-            return "The saved SSH credential could not be read. Save it again."
+            return "无法读取已保存的 SSH 凭据，请重新保存。"
         }
     }
 }

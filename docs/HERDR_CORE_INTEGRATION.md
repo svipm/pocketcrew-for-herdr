@@ -1,35 +1,43 @@
-# Herdr Core integration plan
+# Herdr Core & Remote Control integration
 
-This document tracks the Herdr Core integration. The app currently remains in local preview mode. The setup screen saves host profiles and SSH credentials through local profile and Keychain stores. Host-key trust evaluation exists in the profile store, but SSH has not been added, so no presented key can yet be checked or approved in the UI.
+This document tracks the integration of Herdr Core and full-computer remote control in PocketCrew.
 
-Herdr Core documents hc connect as a JSON-RPC 2.0 stream over stdin/stdout. An SSH client can run it remotely, sending one JSON-RPC message per line. hello reports the protocol generation and supported methods. The project has bounded line framing, JSON value types, typed terminal/status/send models, and a request/response client with response matching, timeouts, cancellation, and notification delivery. These pieces are not yet connected to SSH or the UI.
+## Implemented (v0.2.0)
 
-events.subscribe turns its plain connection into a notification stream. The client must therefore reserve a separate SSH exec channel for event updates while it keeps a request/response channel available for terminal.list, terminal.read, and terminal.send. The initial live inbox can instead poll terminal.list when it is foregrounded. A terminal's live output uses terminal.attach in the separate framed protocol, so that work should follow the initial inbox flow rather than being simulated as chat text.
+1. **SwiftPM SSH transport (`apple/swift-nio-ssh`)**:
+   - `SSHClientSessionManager` manages a multiplexed NIOSSH connection supporting both `exec` byte streams (`SSHExecByteStream: HerdrByteStream`) and local TCP port forwarding (`direct-tcpip` via `SSHLocalPortForward`).
+   - `OpenSSHPrivateKeyParser` parses unencrypted OpenSSH v1 private keys (`ssh-ed25519`, `ecdsa-sha2-nistp256/384/521`) into `NIOSSHPrivateKey`.
+   - `SSHHostKeyFingerprint` computes OpenSSH-compatible unpadded `SHA256:...` fingerprints matching `ssh-keygen -lf`.
+2. **Host-key TOFU verification**:
+   - `HostProfileStore.evaluateHostKey(_:for:)` requires explicit approval on first connect (`HostKeyApprovalSheet`) and stops with `HostProfileError.hostKeyChanged` if a previously trusted key changes.
+3. **Live Herdr Core JSON-RPC (`hc connect`)**:
+   - `LiveHerdrConnection` connects `SSHExecByteStream` → `FramedHerdrLineTransport` → `HerdrJSONRPCClient` → `HerdrCoreAPI`.
+   - Negotiates `hello`, lists live terminals (`terminal.list`), reads terminal snapshots (`terminal.read`), sends prompts (`terminal.send`), and supports `terminal.interrupt`.
+   - Preserves reported program status words (`rawStatusWord`) without guessing from terminal text.
+   - Blocked sessions require explicit user confirmation before setting `force: true`; never auto-forces.
+4. **Embedded Remote Screen (SSH Tunnel / Tailscale noVNC)**:
+   - `SSHClientSessionManager.startLocalPortForward` binds `127.0.0.1:0` and forwards traffic over SSH `direct-tcpip` to the host's loopback noVNC/websockify port (default `127.0.0.1:6080`), keeping VNC off external interfaces.
+   - Also supports direct Tailscale HTTPS URLs (`tailscale serve`).
+   - `RemoteDesktopView` embeds noVNC in `WKWebView` with a collapsible Liquid Glass HUD for virtual keyboard and shortcuts (`Esc`, `Tab`, `Ctrl+C`, `Win`, `Enter`).
 
-## Milestone order
+## Next milestones
 
-1. Select an iOS SSH implementation and verify its authentication and host-key validation interfaces.
-2. Integrate SSH host-key verification: display the first fingerprint for explicit approval and stop if a previously trusted key changes.
-3. Add SSH exec transport for hc connect. Connect the transport to the existing bounded JSON-line framing and JSON-RPC client.
-4. Negotiate the core version with hello, fetch sessions with terminal.list, and update the foreground inbox from refreshes. If using events.subscribe, dedicate a second hc connect SSH channel to notifications.
-5. Connect terminal.read and terminal.send to the session view. Show the Core's send result separately from the Agent's later response. A blocked session must require a deliberate user action before setting force; never force-send automatically. The Core reports a program's own status word; map known states while preserving the original value.
-6. Implement the framed terminal.attach stream for a real terminal view, including terminal resize, focus, detach, and reconnect behavior. Its first paint plus live raw output feed a terminal renderer; keys go back as stream data.
+1. **Live event stream (`events.subscribe`)**: dedicate a second SSH `exec` channel to `hc connect` for real-time inbox status updates instead of foreground pull-to-refresh only.
+2. **Interactive framed terminal (`terminal.attach`)**: implement the framed attach protocol with terminal emulator rendering, resize, focus, detach, and reconnect.
+3. **Host-side notifications & file transfer**: SFTP file transfer over the existing SSH session, clipboard sync, and optional host-side push design.
 
 ## Connection and privacy constraints
 
-- Connect directly over SSH. The phone must be able to reach the computer, for example over a private Tailscale network; public SSH exposure is not a requirement.
+- Connect directly over SSH (e.g. inside a private Tailscale tailnet); public SSH exposure is never required.
 - Never accept an SSH host key silently or use an accept-anything validator.
-- Keep SSH credentials and private key material in Keychain. Do not log prompts, terminal data, or credentials.
+- Keep SSH credentials, private keys, and optional VNC passwords in Keychain (`WhenUnlockedThisDeviceOnly`). Do not log prompts, terminal data, or credentials.
 - Keep network transport, JSON-RPC, Herdr data models, and SwiftUI presentation in separate modules.
-- Treat Agent status as reported data. Herdr Core stores status reported by the running program; do not invent status by interpreting terminal text.
-- Do not promise reliable background alerts until an explicit host-side notification design exists. iOS cannot be treated like a permanently running SSH client.
+- Treat Agent status as reported data; preserve the Core's reported status word.
 
 ## Public protocol references
 
 - [herdr-core API and connection modes](https://github.com/herdrdev/herdr-core/blob/master/schema/README.md)
 - [Herdr Core OpenRPC schema](https://github.com/herdrdev/herdr-core/tree/master/schema)
-- [Community Herdr Mobile, feature and setup reference](https://github.com/XicuM/herdr-mobile)
-- [Heeler, native iOS agent console and integration reference](https://github.com/ZingerLittleBee/Heeler)
-- [Moshpit, iPhone terminal with Herdr support](https://github.com/Cluas/moshpit)
-
-This project uses those public interfaces as compatibility references. It does not include source code from the Flutter client.
+- [Community Herdr Mobile](https://github.com/XicuM/herdr-mobile)
+- [Heeler](https://github.com/ZingerLittleBee/Heeler)
+- [Moshpit](https://github.com/Cluas/moshpit)

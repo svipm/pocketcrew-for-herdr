@@ -29,6 +29,7 @@ struct HerdrTerminal: Decodable, Equatable, Sendable, Identifiable {
     let cwd: String?
     let createdMilliseconds: UInt64?
     let finishedMilliseconds: UInt64?
+    let statusMilliseconds: UInt64?
     let foreground: HerdrJSONValue?
     let labels: [String: String]?
     let name: String?
@@ -46,6 +47,7 @@ struct HerdrTerminal: Decodable, Equatable, Sendable, Identifiable {
         case cwd
         case createdMilliseconds = "created_ms"
         case finishedMilliseconds = "finished_ms"
+        case statusMilliseconds = "status_ms"
         case foreground
         case labels
         case name
@@ -86,8 +88,10 @@ enum HerdrCoreAPIError: Error, LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .methodUnavailable(let method): return "This Herdr Core does not support \(method)."
-        case .invalidResult(let method): return "Herdr returned an invalid result for \(method)."
+        case .methodUnavailable(let method):
+            return "当前电脑上的 Herdr Core 不支持接口 \(method)。"
+        case .invalidResult(let method):
+            return "Herdr Core 返回了无法解析的 \(method) 响应。"
         }
     }
 }
@@ -120,7 +124,7 @@ actor HerdrCoreAPI {
         return try decode(result, method: "terminal.list")
     }
 
-    func readTerminal(_ address: String, historyLines: Int = 0) async throws -> HerdrTerminalReadResult {
+    func readTerminal(_ address: String, historyLines: Int = 200) async throws -> HerdrTerminalReadResult {
         try require("terminal.read")
         let result = try await rpc.request(method: "terminal.read", params: .object([
             "terminal": .string(address),
@@ -138,6 +142,13 @@ actor HerdrCoreAPI {
             "wait": .bool(false)
         ]))
         return try decode(result, method: "terminal.send")
+    }
+
+    func interruptTerminal(_ address: String) async throws {
+        try require("terminal.interrupt")
+        _ = try await rpc.request(method: "terminal.interrupt", params: .object([
+            "terminal": .string(address)
+        ]))
     }
 
     func close() async {

@@ -21,12 +21,12 @@ enum HerdrJSONRPCError: Error, LocalizedError, Sendable, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .notStarted: return "The Herdr connection has not started."
-        case .disconnected: return "The Herdr connection closed."
-        case .requestTimedOut(let method): return "Herdr request timed out: \(method)."
-        case .requestCancelled: return "The Herdr request was cancelled."
+        case .notStarted: return "Herdr 连接尚未启动。"
+        case .disconnected: return "Herdr 连接已断开。"
+        case .requestTimedOut(let method): return "Herdr 请求超时（\(method)）。"
+        case .requestCancelled: return "Herdr 请求已取消。"
         case .remote(_, let message, _): return message
-        case .malformedResponse: return "Herdr returned an invalid JSON-RPC response."
+        case .malformedResponse: return "Herdr 返回了无效的 JSON-RPC 响应。"
         }
     }
 }
@@ -62,10 +62,14 @@ actor HerdrJSONRPCClient {
     private let transport: any HerdrLineTransport
     private var nextID: UInt64 = 1
     private var pending: [UInt64: PendingRequest] = [:]
+    private var cancelledBeforeRegister: Set<UInt64> = []
     private var notificationSubscribers: [UUID: AsyncStream<HerdrJSONRPCNotification>.Continuation] = [:]
     private var readerTask: Task<Void, Never>?
     private var didStart = false
     private var isDisconnected = false
+    private var didReceiveValidEnvelope = false
+    private var ignoredPreambleLines = 0
+    private let maximumPreambleLines = 5
 
     init(transport: any HerdrLineTransport) {
         self.transport = transport
@@ -97,6 +101,7 @@ actor HerdrJSONRPCClient {
     ) async throws -> HerdrJSONValue {
         guard didStart else { throw HerdrJSONRPCError.notStarted }
         guard !isDisconnected else { throw HerdrJSONRPCError.disconnected }
+        guard !Task.isCancelled else { throw HerdrJSONRPCError.requestCancelled }
         guard nextID < UInt64.max else { throw HerdrJSONRPCError.malformedResponse }
 
         let id = nextID
@@ -107,6 +112,15 @@ actor HerdrJSONRPCClient {
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<HerdrJSONValue, Error>) in
+                if isDisconnected {
+                    continuation.resume(throwing: HerdrJSONRPCError.disconnected)
+                    return
+                }
+                if cancelledBeforeRegister.remove(id) != nil || Task.isCancelled {
+                    continuation.resume(throwing: HerdrJSONRPCError.requestCancelled)
+                    return
+                }
+
                 var request = PendingRequest(continuation: continuation)
                 request.timeoutTask = Task { [weak self] in
                     do { try await Task.sleep(for: timeout) } catch { return }
@@ -123,7 +137,7 @@ actor HerdrJSONRPCClient {
                 }
             }
         } onCancel: {
-            Task { [weak self] in await self?.reject(id, error: HerdrJSONRPCError.requestCancelled) }
+            Task { [weak self] in await self?.cancelRequest(id) }
         }
     }
 
@@ -147,9 +161,16 @@ actor HerdrJSONRPCClient {
     private func receive(_ line: Data) {
         guard let envelope = try? JSONDecoder().decode(HerdrJSONRPCEnvelope.self, from: line),
               envelope.jsonrpc == "2.0" else {
+            // Allow a small number of non-JSON shell banner lines before the first JSON-RPC frame.
+            if !didReceiveValidEnvelope, ignoredPreambleLines < maximumPreambleLines {
+                ignoredPreambleLines += 1
+                return
+            }
             disconnect()
             return
         }
+
+        didReceiveValidEnvelope = true
 
         if let method = envelope.method {
             let notification = HerdrJSONRPCNotification(method: method, params: envelope.params)
@@ -172,6 +193,15 @@ actor HerdrJSONRPCClient {
         }
     }
 
+    private func cancelRequest(_ id: UInt64) {
+        if let request = pending.removeValue(forKey: id) {
+            request.timeoutTask?.cancel()
+            request.continuation.resume(throwing: HerdrJSONRPCError.requestCancelled)
+        } else if !isDisconnected {
+            cancelledBeforeRegister.insert(id)
+        }
+    }
+
     private func reject(_ id: UInt64, error: Error) {
         guard let request = pending.removeValue(forKey: id) else { return }
         request.timeoutTask?.cancel()
@@ -186,6 +216,7 @@ actor HerdrJSONRPCClient {
             request.continuation.resume(throwing: HerdrJSONRPCError.disconnected)
         }
         pending.removeAll()
+        cancelledBeforeRegister.removeAll()
         notificationSubscribers.values.forEach { $0.finish() }
         notificationSubscribers.removeAll()
     }
