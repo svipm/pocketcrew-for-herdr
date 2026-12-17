@@ -51,6 +51,7 @@ final class LiveHerdrCLIConnection: LiveAgentConnection {
     var supportsInteractiveKeys: Bool { true }
     var supportsFocusAgent: Bool { true }
     var supportsAgentManagement: Bool { true }
+    var supportsCloseAgent: Bool { true }
 
     static func connect(
         profile: HostProfile,
@@ -96,7 +97,7 @@ final class LiveHerdrCLIConnection: LiveAgentConnection {
             "agent", "read", address,
             "--source", "recent-unwrapped",
             "--lines", String(max(historyLines, 0)),
-            "--format", "text"
+            "--format", "ansi"
         ])
         guard let text = String(data: data, encoding: .utf8) else {
             throw LiveHerdrCLIConnectionError.invalidOutput
@@ -163,6 +164,10 @@ final class LiveHerdrCLIConnection: LiveAgentConnection {
             throw LiveHerdrCLIConnectionError.invalidAgentName
         }
         _ = try await execute(["agent", "rename", address, trimmed])
+    }
+
+    func closeAgent(_ address: String) async throws {
+        _ = try await execute(["pane", "close", address])
     }
 
     func send(_ message: String, to session: AgentSession, force: Bool) async throws -> SendDeliveryReceipt {

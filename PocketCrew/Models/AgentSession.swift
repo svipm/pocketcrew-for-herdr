@@ -69,6 +69,7 @@ struct AgentSession: Identifiable {
     var terminalAddress: String?
     var workspaceID: String?
     var workspaceLabel: String?
+    var cwd: String?
     var hostProfileID: UUID?
     var isLiveSession: Bool
 
@@ -89,6 +90,7 @@ struct AgentSession: Identifiable {
         terminalAddress: String? = nil,
         workspaceID: String? = nil,
         workspaceLabel: String? = nil,
+        cwd: String? = nil,
         hostProfileID: UUID? = nil,
         isLiveSession: Bool = false
     ) {
@@ -108,6 +110,7 @@ struct AgentSession: Identifiable {
         self.terminalAddress = terminalAddress
         self.workspaceID = workspaceID
         self.workspaceLabel = workspaceLabel
+        self.cwd = cwd
         self.hostProfileID = hostProfileID
         self.isLiveSession = isLiveSession
     }
@@ -154,7 +157,7 @@ struct AgentSession: Identifiable {
             id: existing?.id ?? deterministicUUID(hostID: hostProfileID, address: terminal.address),
             title: title,
             repository: workspaceName,
-            branch: terminal.address,
+            branch: terminal.labels?["git.branch"] ?? terminal.address,
             agent: agentName,
             model: modelLabel,
             computer: computerName,
@@ -167,6 +170,7 @@ struct AgentSession: Identifiable {
             terminalAddress: terminal.address,
             workspaceID: terminal.labels?["herdr.workspace_id"],
             workspaceLabel: terminal.labels?["herdr.workspace_label"],
+            cwd: terminal.cwd ?? existing?.cwd,
             hostProfileID: hostProfileID,
             isLiveSession: true
         )

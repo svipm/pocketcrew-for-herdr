@@ -7,3 +7,4 @@ build/
 *.xcworkspace/
 .swiftpm/
 Package.resolved
+PocketCrew/Info.plist

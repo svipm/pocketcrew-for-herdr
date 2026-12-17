@@ -145,6 +145,7 @@ struct HostProfile: Identifiable, Codable, Equatable, Sendable {
     var remoteShell: RemoteShellKind
     var herdrCommand: String
     var remoteScreen: RemoteScreenConfiguration
+    var companion: HostCompanionConfiguration
 
     init(
         id: UUID = UUID(),
@@ -157,7 +158,8 @@ struct HostProfile: Identifiable, Codable, Equatable, Sendable {
         integrationMode: HerdrIntegrationMode = .herdrCLI,
         remoteShell: RemoteShellKind = .posix,
         herdrCommand: String? = nil,
-        remoteScreen: RemoteScreenConfiguration = RemoteScreenConfiguration()
+        remoteScreen: RemoteScreenConfiguration = RemoteScreenConfiguration(),
+        companion: HostCompanionConfiguration = HostCompanionConfiguration()
     ) {
         self.id = id
         self.name = name
@@ -170,6 +172,7 @@ struct HostProfile: Identifiable, Codable, Equatable, Sendable {
         self.remoteShell = remoteShell
         self.herdrCommand = herdrCommand ?? integrationMode.defaultCommand
         self.remoteScreen = remoteScreen
+        self.companion = companion
     }
 
     enum CodingKeys: String, CodingKey {
@@ -184,6 +187,7 @@ struct HostProfile: Identifiable, Codable, Equatable, Sendable {
         case remoteShell
         case herdrCommand
         case remoteScreen
+        case companion
     }
 
     init(from decoder: Decoder) throws {
@@ -202,6 +206,8 @@ struct HostProfile: Identifiable, Codable, Equatable, Sendable {
         herdrCommand = try container.decodeIfPresent(String.self, forKey: .herdrCommand) ?? integrationMode.defaultCommand
         remoteScreen = try container.decodeIfPresent(RemoteScreenConfiguration.self, forKey: .remoteScreen)
             ?? RemoteScreenConfiguration(mode: .disabled)
+        companion = try container.decodeIfPresent(HostCompanionConfiguration.self, forKey: .companion)
+            ?? HostCompanionConfiguration()
     }
 
     var effectiveHerdrCommand: String {

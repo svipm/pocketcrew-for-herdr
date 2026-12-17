@@ -70,4 +70,20 @@ final class PairingPayloadTests: XCTestCase {
             XCTAssertEqual(error as? PairingPayloadError, .invalidCredential)
         }
     }
+
+    func testParsesV2CompanionPayload() throws {
+        let json = """
+        {"v":2,"name":"Mac Studio","host":"100.64.0.10","port":22,"user":"mist","pw":"pass123","mode":"cli","shell":"posix","screen":"tunnel","dport":47821,"dtoken":"companion-secret-token"}
+        """
+        let parsed = try PairingPayload.parse(json)
+        XCTAssertEqual(parsed.version, 2)
+        XCTAssertEqual(parsed.companionPort, 47821)
+        XCTAssertEqual(parsed.companionToken, "companion-secret-token")
+
+        let resolved = try parsed.resolve()
+        XCTAssertTrue(resolved.profile.companion.enabled)
+        XCTAssertEqual(resolved.profile.companion.remotePort, 47821)
+        XCTAssertNotNil(resolved.profile.companion.tokenCredentialID)
+        XCTAssertEqual(resolved.companionToken, "companion-secret-token")
+    }
 }

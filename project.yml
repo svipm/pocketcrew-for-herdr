@@ -14,8 +14,8 @@ settings:
   base:
     SWIFT_VERSION: "5.9"
     IPHONEOS_DEPLOYMENT_TARGET: "27.0"
-    MARKETING_VERSION: "0.2.0"
-    CURRENT_PROJECT_VERSION: "3"
+    MARKETING_VERSION: "0.3.0"
+    CURRENT_PROJECT_VERSION: "4"
 targets:
   PocketCrew:
     type: application
@@ -31,6 +31,7 @@ targets:
         CFBundleDisplayName: PocketCrew
         UILaunchScreen: {}
         NSCameraUsageDescription: "PocketCrew 需要使用相机扫描电脑端配对二维码，以一键导入 SSH 与远程屏幕配置。"
+        NSFaceIDUsageDescription: "PocketCrew 使用面容 ID 保护已保存的 SSH 凭据与远程电脑访问权限。"
         NSLocalNetworkUsageDescription: "PocketCrew 需要访问局域网或 Tailscale 内网以通过 SSH 直连你的电脑并查看远程屏幕。"
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
@@ -49,6 +50,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.pocketcrew.herdr
         PRODUCT_NAME: PocketCrew
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_CFBundleDisplayName: PocketCrew
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         TARGETED_DEVICE_FAMILY: "1,2"

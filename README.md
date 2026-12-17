@@ -1,50 +1,61 @@
 # PocketCrew for Herdr
 
-当前版本：**0.2.0**。iPhone 界面为简体中文，使用原生 SwiftUI 与 iOS 27 Liquid Glass 控件。
+当前版本：**0.3.0**。面向开发者的**电脑端后台伴侣 + 原生 iOS 工作台**双端方案：支持 **macOS 与 Windows** 电脑后台常驻，iPhone 端采用原生 SwiftUI `TabView` 架构、深浅色自适应主题与 iOS 27 Liquid Glass 控件，通过局域网或 Tailscale SSH 加密直连（无需账号或云端中转）。
 
-一个面向开发者的原生 iOS 远程控制工作台，通过 **局域网或 Tailscale 上的 SSH** 直连你自己的电脑（无需账号或云端中转），以 Herdr CLI Agent 会话为主、远程桌面接管为辅：
+## 双端能力一览
 
-1. **Agent 对话收件箱（Herdr CLI）**：通过同一 SSH 用户账户读取 Herdr 正在运行的 Codex / Claude Code / Antigravity Agent，查看状态、终端输出并发送回复；同时保留 Herdr Core 兼容模式。
-2. **终端控制**：实时读取 Herdr 终端快照（`terminal.read`），支持随时刷新和显式确认的 `Ctrl+C` 中断 / `force` 强制发送。
-3. **远程电脑屏幕（SSH 隧道 / Tailscale noVNC）**：Agent 会话是主界面，远程桌面作为需要时的接管工具；点按单击、长按右键、拖动滚动、双指捏合缩放。键盘按钮呼出 iOS 原生键盘并把已提交的文字发送到远端当前焦点，另有 `Esc` / `Tab` / `↑↓←→` / `Ctrl+C` / `Win` / `Enter` 快捷键。工具按钮使用 Liquid Glass。
+### 1. 电脑端后台伴侣（`host/`，macOS & Windows 跨平台）
+零第三方依赖的 Node.js (>=20) 后台守护进程，默认仅监听本机回环 `127.0.0.1:47821`，由手机通过已验证的 SSH 隧道加密访问：
+- **一键初始化与终端出码**：`pocketcrew-host pair` 自动生成/配置 Ed25519 配对密钥与加密伴侣令牌，并在终端直接打印可扫描二维码（支持 macOS Terminal / iTerm / Windows Terminal / PowerShell）与 `pocketcrew://pair?data=...` 深度链接。
+- **毫秒级实时事件流（WebSocket `/v1/events`）**：本地监听 Herdr 状态与活跃面板 ANSI 输出变化并实时推送到手机，彻底告别高频轮询；同时兼容无伴侣时的直接 SSH + Herdr CLI 回退模式。
+- **宿主机开发能力**：
+  - 安全项目目录浏览（`/v1/fs/list`），手机新建 Agent 时可直接点选电脑目录；
+  - Git 状态与 Unified Diff 查看（`/v1/git/status`）；
+  - 双向剪贴板同步（`/v1/clipboard`）；
+  - 一键环境自检（`pocketcrew-host doctor` / `/v1/doctor`）；
+  - 后台自启服务管理（macOS LaunchAgent / Windows 登录计划任务）。
 
-## Product choices
+### 2. 原生 iOS 工作台（`PocketCrew/`）
+- **标准三标签导航**：`会话`（待处理角标 + 电脑快速切换 + 左滑中断/关闭 + 右滑电脑聚焦）、`电脑`（当前电脑状态 + 宿主机环境自检 + 双向剪贴板 + 一键配对与电脑列表）、`设置`（跟随系统/浅色/深色外观、终端字号滑块与实时预览、触觉反馈、Face ID / 密码应用锁、快捷指令管理）。
+- **实时 ANSI 终端 + 对话 + 代码改动**：会话详情页清晰分段切换「实时终端」（完整 ANSI 彩色转义渲染、自动贴底滚动、审批交互按键栏）、「对话记录」与「代码改动」（Git 分支、变更文件与着色 Diff）；发消息失败自动保留草稿、支持自定义快捷指令与轻量 Toast 提示。
+- **内嵌远程桌面（直触 / 虚拟触控板双模式）**：复用 SSH 隧道或 Tailscale HTTPS 加载 noVNC，支持**虚拟触控板指针模式**（划动控鼠标指针、轻点左键、双指右键/滚动）与直触模式随时切换、可折叠悬浮工具栏、原生 iOS 键盘与组合快捷键。
 
-- Herdr: keep the agent inbox and direct-to-host model at the center.
-- Alma: make the common path readable as a conversation instead of making the terminal the only view.
-- Moshi: treat mobile as an active surface for short replies and attention, with a clear path back to terminal output.
-- Paseo: keep sessions and workspaces organized so the app can grow beyond a single terminal.
-- Full-computer escape hatch: embed a noVNC screen viewer over the same SSH tunnel (or Tailscale HTTPS) so GUI tasks and browser previews never require switching apps.
+---
 
-## Current state (v0.2.0)
+## 快速开始
 
-- **局域网 / Tailscale SSH**：集成官方 SwiftPM 库 `apple/swift-nio-ssh`，支持密码和未加密 OpenSSH 私钥（Ed25519 / ECDSA P-256/384/521），凭据保存在 iOS Keychain。
-- **SSH 主机指纹安全验证（TOFU）**：首次连接弹出 `SHA256:...` 指纹供人工核对并显式信任；若后续主机密钥发生变化将立即阻断连接。
-- **Herdr Agent 主流程**：新配置默认使用 Herdr CLI，解析 Herdr 0.9.x `herdr api snapshot`（`result.snapshot` 包装与直出格式均兼容），支持按工作区筛选、在手机上直接新建并启动 Codex / Claude Code / Antigravity 等 Agent（`tab create` / `workspace create` + `agent start`）、重命名与电脑端聚焦，通过 `herdr agent read/prompt/send-keys` 查看实时终端输出、回复 Agent、处理阻塞审批（支持发送 `Enter / y / n / ↑ / ↓ / Tab / Esc / Ctrl+C`）；支持前台定时刷新与断线自动重连，应用进入后台时暂停轮询。旧配置保留 Herdr Core `hc connect` 模式。
-- **内嵌远程电脑屏幕**：支持通过同一条 SSH 连接建立本地回环端口转发（`127.0.0.1:<随机端口>` → 电脑 `127.0.0.1:6080`）在 `WKWebView` 内打开 noVNC，也支持 `tailscale serve` 暴露的 HTTPS 地址；原生触摸层支持点按单击、双击左键、长按右键（带触觉反馈）、左键拖拽模式、自然方向滚动、双指捏合缩放与一键复位；原生键盘代理支持中文输入法提交、空文本退格键透传、iPhone 剪贴板一键输入，以及 `Ctrl / Alt / Shift` 组合修饰键与 `Esc / Tab / Ctrl+C / Ctrl+V / Win / Enter / 方向键`。
-- **电脑配置管理**：支持新增、编辑（保留或更新 Keychain 凭据）、重置主机指纹与一键重连。
-- **扫码 / 粘贴一键配对**：支持相机扫描电脑端配对二维码、剪贴板一键粘贴配对码以及 `pocketcrew://pair?data=...` 深度链接一键导入 SSH 凭据、主机指纹与远程屏幕配置并立即连接。
-- **仅显示真实会话**：移除内置示例/预览数据，打开即自动连接上次配对的电脑，实时展示电脑 Herdr 中真实运行的 Agent 与工作区。
+### 电脑端（推荐先启动后台伴侣）
 
-Windows 宿主机准备（Herdr CLI + OpenSSH + Tailscale + VNC/noVNC）详见 [Windows host setup](docs/WINDOWS_HOST.md)；协议集成进展详见 [Herdr integration](docs/HERDR_CORE_INTEGRATION.md)。
+**macOS：**
+```bash
+bash scripts/setup-host-macos.sh
+```
 
-## Open in Xcode
+**Windows (PowerShell)：**
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\setup-host-windows.ps1
+```
 
-This project uses XcodeGen to keep the project definition readable. On a Mac with Xcode installed:
+运行完成后，终端会直接打印配对二维码，打开手机 **PocketCrew** 扫码即可一步完成 SSH、主机指纹、实时伴侣与远程桌面配置。更多命令见 [host/README.md](host/README.md)；Windows 宿主机细节见 [docs/WINDOWS_HOST.md](docs/WINDOWS_HOST.md)。
 
-    brew install xcodegen
-    xcodegen generate
-    open PocketCrew.xcodeproj
+### iOS 端构建（XcodeGen + Xcode）
 
-The deployment target is iOS 27. SwiftPM resolves `apple/swift-nio-ssh` and `apple/swift-nio`. An XcodeGen-generated `.xcodeproj` is intentionally ignored; generate it locally or in CI.
+```bash
+brew install xcodegen
+xcodegen generate
+open PocketCrew.xcodeproj
+```
 
-GitHub Actions uses the `xcode-27` runner with Xcode 27.2 and the iOS 27.2 SDK to run unit tests and archive an unsigned arm64 IPA (`PocketCrew-iOS27-unsigned-IPA`). Sign the IPA with an Apple certificate and provisioning profile before installing on a physical iPhone.
+- 部署目标：iOS 27，SwiftPM 自动拉取 `apple/swift-nio-ssh` 与 `apple/swift-nio`。
+- 电脑端测试：`node --test host/test/*.test.mjs`
+- iOS 单元测试与未签名 IPA 打包见 [.github/workflows/ios.yml](.github/workflows/ios.yml)。
 
-## Privacy direction
+## 安全与隐私原则
 
-- Connects directly to the user's computer over LAN or Tailscale SSH; no account or hosted relay is required.
-- SSH host keys are verified via TOFU fingerprint approval and blocked on mismatch; never accept-anything.
-- SSH passwords, private keys, and optional VNC passwords are stored in the iOS Keychain (`WhenUnlockedThisDeviceOnly`), never in `UserDefaults`.
+- 局域网或 Tailscale 内网 SSH 直连，不依赖任何第三方账号或云端中转；
+- 电脑端伴侣服务默认仅绑定 `127.0.0.1:47821` 并强制 256-bit Bearer Token 认证，经由 SSH 隧道访问；
+- SSH 主机指纹采用 TOFU 首次人工核对，变更即阻断；
+- SSH 密码、私钥、伴侣令牌与 VNC 密码全部加密保存在 iOS Keychain（`WhenUnlockedThisDeviceOnly`），支持 Face ID / 设备密码应用锁。
 
 ## License
 

@@ -1,0 +1,17 @@
+{
+  "name": "pocketcrew-host",
+  "version": "0.3.0",
+  "description": "Cross-platform (macOS & Windows) background companion daemon for PocketCrew for Herdr",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "pocketcrew-host": "./bin/pocketcrew-host.mjs"
+  },
+  "scripts": {
+    "start": "node ./bin/pocketcrew-host.mjs serve",
+    "test": "node --test ./test/*.test.mjs"
+  },
+  "license": "MIT"
+}

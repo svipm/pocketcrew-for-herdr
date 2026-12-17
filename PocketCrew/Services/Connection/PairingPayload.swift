@@ -46,6 +46,8 @@ struct PairingPayload: Codable, Equatable, Sendable {
     let screenPath: String?
     let screenDirectURL: String?
     let vncPassword: String?
+    let companionPort: UInt16?
+    let companionToken: String?
 
     enum CodingKeys: String, CodingKey {
         case version = "v"
@@ -65,6 +67,8 @@ struct PairingPayload: Codable, Equatable, Sendable {
         case screenPath = "spath"
         case screenDirectURL = "surl"
         case vncPassword = "vncpw"
+        case companionPort = "dport"
+        case companionToken = "dtoken"
     }
 
     init(
@@ -84,7 +88,9 @@ struct PairingPayload: Codable, Equatable, Sendable {
         screenPort: UInt16? = 6080,
         screenPath: String? = "/vnc.html",
         screenDirectURL: String? = nil,
-        vncPassword: String? = nil
+        vncPassword: String? = nil,
+        companionPort: UInt16? = nil,
+        companionToken: String? = nil
     ) {
         self.version = version
         self.name = name
@@ -103,6 +109,8 @@ struct PairingPayload: Codable, Equatable, Sendable {
         self.screenPath = screenPath
         self.screenDirectURL = screenDirectURL
         self.vncPassword = vncPassword
+        self.companionPort = companionPort
+        self.companionToken = companionToken
     }
 
     init(from decoder: Decoder) throws {
@@ -124,12 +132,15 @@ struct PairingPayload: Codable, Equatable, Sendable {
         screenPath = try c.decodeIfPresent(String.self, forKey: .screenPath)
         screenDirectURL = try c.decodeIfPresent(String.self, forKey: .screenDirectURL)
         vncPassword = try c.decodeIfPresent(String.self, forKey: .vncPassword)
+        companionPort = try c.decodeIfPresent(UInt16.self, forKey: .companionPort)
+        companionToken = try c.decodeIfPresent(String.self, forKey: .companionToken)
     }
 
     struct ResolvedPairing: Equatable, Sendable {
         let profile: HostProfile
         let sshCredential: SSHCredential
         let vncPassword: String?
+        let companionToken: String?
     }
 
     /// Parses a `pocketcrew://pair?data=...` URL, a `pocketcrew://pair?host=...` query URL,
@@ -215,7 +226,9 @@ struct PairingPayload: Codable, Equatable, Sendable {
             screenPort: map["sport"].flatMap(UInt16.init),
             screenPath: map["spath"],
             screenDirectURL: map["surl"],
-            vncPassword: map["vncpw"]
+            vncPassword: map["vncpw"],
+            companionPort: map["dport"].flatMap(UInt16.init),
+            companionToken: map["dtoken"]
         )
     }
 
@@ -229,7 +242,7 @@ struct PairingPayload: Codable, Equatable, Sendable {
     }
 
     func resolve(existingProfileID: UUID? = nil, existingCredentialID: UUID? = nil) throws -> ResolvedPairing {
-        guard version == 1 else {
+        guard version == 1 || version == 2 else {
             throw PairingPayloadError.unsupportedVersion(version)
         }
         let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -307,6 +320,14 @@ struct PairingPayload: Codable, Equatable, Sendable {
         let cleanFP = hostKeyFingerprint?.trimmingCharacters(in: .whitespacesAndNewlines)
         let trustedFP = (cleanFP?.hasPrefix("SHA256:") == true) ? cleanFP : nil
 
+        let cleanCompanionToken = companionToken?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasCompanion = (cleanCompanionToken?.isEmpty == false)
+        let companionConfig = HostCompanionConfiguration(
+            enabled: hasCompanion,
+            remotePort: companionPort ?? 47821,
+            tokenCredentialID: hasCompanion ? UUID() : nil
+        )
+
         let profile = HostProfile(
             id: existingProfileID ?? UUID(),
             name: (cleanName?.isEmpty == false) ? cleanName! : cleanHost,
@@ -318,14 +339,16 @@ struct PairingPayload: Codable, Equatable, Sendable {
             integrationMode: resolvedMode,
             remoteShell: resolvedShell,
             herdrCommand: herdrCommand,
-            remoteScreen: screenConfig
+            remoteScreen: screenConfig,
+            companion: companionConfig
         )
         try profile.validate()
 
         return ResolvedPairing(
             profile: profile,
             sshCredential: sshCredential,
-            vncPassword: cleanVNCPW
+            vncPassword: cleanVNCPW,
+            companionToken: hasCompanion ? cleanCompanionToken : nil
         )
     }
 

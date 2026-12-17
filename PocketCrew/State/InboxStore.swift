@@ -37,11 +37,15 @@ final class InboxStore: ObservableObject {
     @Published private(set) var isRefreshing = false
     @Published private(set) var isLaunchingAgent = false
     @Published private(set) var isReconnecting = false
+    @Published private(set) var isCheckingDiagnostics = false
+    @Published private(set) var isRealtimeConnected = false
+    @Published private(set) var diagnostics: HostDiagnosticsReport?
     @Published private(set) var lastRefreshError: String?
     @Published private(set) var lastSyncedAt: Date?
     @Published var pendingHostKeyApproval: PendingHostKeyApproval?
     @Published var pendingForceSend: PendingForceSend?
     @Published var activeRemoteScreen: RemoteScreenSession?
+    @Published var toast: ToastMessage?
     @Published var notice: String?
 
     let profileStore: HostProfileStore
@@ -50,6 +54,7 @@ final class InboxStore: ObservableObject {
     private let fallbackConnection: any AgentConnection
     private var liveConnection: (any LiveAgentConnection)?
     private var didAttemptInitialAutoConnect = false
+    private var subscribedSessionID: UUID?
 
     init(
         connection: (any AgentConnection)? = nil,
@@ -86,11 +91,32 @@ final class InboxStore: ObservableObject {
         liveConnection?.supportsAgentManagement ?? false
     }
 
+    var supportsCloseAgent: Bool {
+        liveConnection?.supportsCloseAgent ?? false
+    }
+
+    var supportsHostCompanion: Bool {
+        liveConnection?.supportsHostCompanion ?? false
+    }
+
     var activeBackendTitle: String {
         guard let liveConnection else { return "未连接" }
+        if liveConnection.supportsHostCompanion {
+            return "实时伴侣"
+        }
         switch liveConnection.profile.integrationMode {
         case .herdrCLI: return "Herdr CLI"
         case .herdrCore: return "Herdr Core"
+        }
+    }
+
+    func showToast(_ title: String, detail: String? = nil, style: ToastMessage.Style = .info) {
+        toast = ToastMessage(style: style, title: title, detail: detail)
+        switch style {
+        case .success: PocketHaptics.notify(.success)
+        case .warning: PocketHaptics.notify(.warning)
+        case .error: PocketHaptics.notify(.error)
+        case .info: PocketHaptics.impact(.light)
         }
     }
 
@@ -162,12 +188,21 @@ final class InboxStore: ObservableObject {
                oldVNCID != resolved.profile.remoteScreen.passwordCredentialID {
                 try? await credentialStore.delete(id: oldVNCID)
             }
+            if let companionCredID = resolved.profile.companion.tokenCredentialID,
+               let companionToken = resolved.companionToken {
+                try await credentialStore.save(.password(companionToken), id: companionCredID)
+            }
+            if let oldCompanionCredID = existing?.companion.tokenCredentialID,
+               oldCompanionCredID != resolved.profile.companion.tokenCredentialID {
+                try? await credentialStore.delete(id: oldCompanionCredID)
+            }
             try await profileStore.save(resolved.profile)
             await loadSavedProfiles(autoConnectIfPossible: false)
+            showToast("配对成功，正在连接 \(resolved.profile.name)", style: .success)
             await connect(to: resolved.profile)
             return true
         } catch {
-            notice = "一键配对失败：\(error.localizedDescription)"
+            showToast("一键配对失败", detail: error.localizedDescription, style: .error)
             return false
         }
     }
@@ -176,6 +211,7 @@ final class InboxStore: ObservableObject {
         await disconnectInternal()
         activeProfile = profile
         lastRefreshError = nil
+        diagnostics = nil
         await profileStore.setActiveProfileID(profile.id)
         connectionState = .connecting(hostName: profile.name)
 
@@ -187,8 +223,12 @@ final class InboxStore: ObservableObject {
                 serverName: connection.serverName,
                 serverVersion: connection.serverVersion
             )
+            attachRealtimeStream(to: connection)
             await loadSavedProfiles(autoConnectIfPossible: false)
             await refreshSessions(silent: false)
+            if connection.supportsHostCompanion {
+                Task { await self.runDiagnostics(silent: true) }
+            }
         } catch let sshError as SSHSessionError {
             if case .hostKeyApprovalRequired(_, let fingerprint) = sshError {
                 connectionState = .disconnected
@@ -196,10 +236,10 @@ final class InboxStore: ObservableObject {
                 return
             }
             connectionState = .failed(hostName: profile.name, message: sshError.localizedDescription)
-            notice = "连接 \(profile.name) 失败：\(sshError.localizedDescription)"
+            showToast("连接 \(profile.name) 失败", detail: sshError.localizedDescription, style: .error)
         } catch {
             connectionState = .failed(hostName: profile.name, message: error.localizedDescription)
-            notice = "连接 \(profile.name) 失败：\(error.localizedDescription)"
+            showToast("连接 \(profile.name) 失败", detail: error.localizedDescription, style: .error)
         }
     }
 
@@ -226,8 +266,10 @@ final class InboxStore: ObservableObject {
                 serverName: newConnection.serverName,
                 serverVersion: newConnection.serverVersion
             )
+            attachRealtimeStream(to: newConnection)
             lastRefreshError = nil
         } catch {
+            isRealtimeConnected = false
             lastRefreshError = "SSH 重连失败：\(error.localizedDescription)"
         }
     }
@@ -240,6 +282,28 @@ final class InboxStore: ObservableObject {
 
     private func establishLiveConnection(for profile: HostProfile) async throws -> any LiveAgentConnection {
         let credential = try await credentialStore.load(id: profile.credentialID)
+
+        if profile.companion.enabled,
+           let tokenCredID = profile.companion.tokenCredentialID,
+           let tokenCred = try? await credentialStore.load(id: tokenCredID),
+           case .password(let token) = tokenCred,
+           !token.isEmpty {
+            do {
+                return try await LiveHostCompanionConnection.connect(
+                    profile: profile,
+                    credential: credential,
+                    companionToken: token,
+                    profileStore: profileStore
+                )
+            } catch let sshError as SSHSessionError {
+                // Propagate host-key approval / auth errors directly instead of masking them
+                throw sshError
+            } catch {
+                // Companion daemon may be stopped on host — gracefully fall back to direct Herdr CLI over SSH
+                showToast("后台伴侣未运行，已回退到 SSH 直连模式", detail: "在电脑运行 pocketcrew-host start 可开启实时推送", style: .warning)
+            }
+        }
+
         switch profile.integrationMode {
         case .herdrCLI:
             return try await LiveHerdrCLIConnection.connect(
@@ -253,6 +317,50 @@ final class InboxStore: ObservableObject {
                 credential: credential,
                 profileStore: profileStore
             )
+        }
+    }
+
+    private func attachRealtimeStream(to connection: any LiveAgentConnection) {
+        guard connection.supportsHostCompanion else {
+            isRealtimeConnected = false
+            return
+        }
+        isRealtimeConnected = true
+        connection.startRealtimeStream(
+            onSnapshot: { [weak self] snapshot in
+                guard let self, let activeConn = self.liveConnection else { return }
+                self.workspaces = snapshot.toHerdrWorkspaces()
+                self.applyTerminalList(snapshot.toTerminalListResult(), from: activeConn)
+                self.lastRefreshError = nil
+                self.lastSyncedAt = .now
+                self.isRealtimeConnected = true
+            },
+            onPaneOutput: { [weak self] paneId, text in
+                guard let self else { return }
+                if let idx = self.sessions.firstIndex(where: { $0.terminalAddress == paneId }) {
+                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    self.sessions[idx].terminalText = trimmed.isEmpty ? "（终端暂无可显示文本）" : text
+                    self.sessions[idx].updatedAt = .now
+                    self.lastSyncedAt = .now
+                }
+            },
+            onStateChanged: { [weak self] event in
+                guard let self else { return }
+                let mapped = AgentStatus.fromHerdr(programState: event.to, terminalState: "running")
+                if mapped == .needsYou {
+                    self.showToast("\(event.name) 等待你处理", detail: event.summary, style: .warning)
+                } else if mapped == .completed {
+                    self.showToast("\(event.name) 已完成任务", detail: event.summary, style: .success)
+                }
+            },
+            onWarning: { [weak self] message in
+                self?.lastRefreshError = message
+            }
+        )
+
+        if let subscribedSessionID,
+           let address = session(id: subscribedSessionID)?.terminalAddress {
+            Task { await connection.subscribeToPane(address) }
         }
     }
 
@@ -401,9 +509,93 @@ final class InboxStore: ObservableObject {
 
         do {
             try await liveConnection.focusTerminal(address)
-            notice = "已在电脑上的 Herdr 中聚焦到 \(address)。"
+            showToast("已在电脑 Herdr 中聚焦 \(session.title)", style: .success)
         } catch {
-            notice = "聚焦 Agent 失败：\(error.localizedDescription)"
+            showToast("聚焦 Agent 失败", detail: error.localizedDescription, style: .error)
+        }
+    }
+
+    func closeSession(id: UUID) async -> Bool {
+        await reconnectActiveHostIfNeeded()
+        guard let liveConnection,
+              let session = session(id: id),
+              let address = session.terminalAddress else {
+            return false
+        }
+
+        do {
+            try await liveConnection.closeAgent(address)
+            sessions.removeAll { $0.id == id }
+            showToast("已关闭 \(session.title)", style: .success)
+            await refreshSessions(silent: true)
+            return true
+        } catch {
+            showToast("关闭 Agent 失败", detail: error.localizedDescription, style: .error)
+            return false
+        }
+    }
+
+    func subscribeActiveSession(id: UUID?) async {
+        subscribedSessionID = id
+        guard let liveConnection else { return }
+        let address = id.flatMap { session(id: $0)?.terminalAddress }
+        await liveConnection.subscribeToPane(address)
+    }
+
+    func runDiagnostics(silent: Bool = false) async {
+        guard let liveConnection, liveConnection.supportsHostCompanion else {
+            if !silent {
+                showToast("当前电脑未启用后台伴侣服务", detail: "在电脑运行 pocketcrew-host pair 可启用自检与实时流", style: .info)
+            }
+            return
+        }
+        isCheckingDiagnostics = true
+        defer { isCheckingDiagnostics = false }
+        do {
+            diagnostics = try await liveConnection.fetchDiagnostics()
+            if !silent {
+                showToast("环境自检已更新", style: .success)
+            }
+        } catch {
+            if !silent {
+                showToast("环境自检失败", detail: error.localizedDescription, style: .error)
+            }
+        }
+    }
+
+    func listDirectories(at path: String? = nil) async throws -> HostDirectoryListing {
+        guard let liveConnection, liveConnection.supportsHostCompanion else {
+            throw LiveHerdrConnectionError.unsupportedControlAction
+        }
+        return try await liveConnection.listDirectories(at: path)
+    }
+
+    func fetchGitStatus(at path: String) async throws -> HostGitStatusReport {
+        guard let liveConnection, liveConnection.supportsHostCompanion else {
+            throw LiveHerdrConnectionError.unsupportedControlAction
+        }
+        return try await liveConnection.fetchGitStatus(at: path)
+    }
+
+    func pullHostClipboard() async -> String? {
+        guard let liveConnection, liveConnection.supportsHostCompanion else { return nil }
+        do {
+            let text = try await liveConnection.readHostClipboard()
+            showToast("已读取电脑剪贴板（\(text.count) 字）", style: .success)
+            return text
+        } catch {
+            showToast("读取电脑剪贴板失败", detail: error.localizedDescription, style: .error)
+            return nil
+        }
+    }
+
+    func pushHostClipboard(_ text: String) async {
+        guard let liveConnection, liveConnection.supportsHostCompanion else { return }
+        do {
+            try await liveConnection.writeHostClipboard(text)
+            showToast("已发送到电脑剪贴板", style: .success)
+        } catch {
+            showToast("同步到电脑剪贴板失败", detail: error.localizedDescription, style: .error)
         }
     }
 
@@ -411,7 +603,7 @@ final class InboxStore: ObservableObject {
     func launchAgent(_ request: LaunchAgentRequest) async -> UUID? {
         await reconnectActiveHostIfNeeded()
         guard let liveConnection else {
-            notice = "请先连接到运行 Herdr CLI 的电脑。"
+            showToast("请先连接到电脑", style: .warning)
             return nil
         }
 
@@ -422,10 +614,10 @@ final class InboxStore: ObservableObject {
             let paneID = try await liveConnection.launchAgent(request)
             await refreshSessions(silent: true)
             let createdID = sessions.first(where: { $0.terminalAddress == paneID })?.id
-            notice = "已启动 \(request.kind.displayName)（\(request.name) · \(paneID)）。"
+            showToast("已启动 \(request.kind.displayName)", detail: "\(request.name) · \(paneID)", style: .success)
             return createdID
         } catch {
-            notice = "启动新 Agent 失败：\(error.localizedDescription)"
+            showToast("启动新 Agent 失败", detail: error.localizedDescription, style: .error)
             return nil
         }
     }
@@ -441,9 +633,9 @@ final class InboxStore: ObservableObject {
         do {
             try await liveConnection.renameAgent(address, to: newName)
             await refreshSessions(silent: true)
-            notice = "已将 Agent 重命名为 \(newName)。"
+            showToast("已重命名为 \(newName)", style: .success)
         } catch {
-            notice = "重命名 Agent 失败：\(error.localizedDescription)"
+            showToast("重命名 Agent 失败", detail: error.localizedDescription, style: .error)
         }
     }
 
@@ -457,20 +649,21 @@ final class InboxStore: ObservableObject {
 
         do {
             try await liveConnection.interruptTerminal(address)
-            notice = "已向终端 \(address) 发送中断信号（Ctrl+C）。"
+            showToast("已发送中断信号 Ctrl+C", detail: session.title, style: .warning)
             await refreshSessions(silent: true)
         } catch {
-            notice = "发送中断信号失败：\(error.localizedDescription)"
+            showToast("发送中断信号失败", detail: error.localizedDescription, style: .error)
         }
     }
 
-    func send(_ text: String, to id: UUID, force: Bool = false) async {
+    @discardableResult
+    func send(_ text: String, to id: UUID, force: Bool = false) async -> Bool {
         if isLive {
             await reconnectActiveHostIfNeeded()
         }
-        guard let index = sessions.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = sessions.firstIndex(where: { $0.id == id }) else { return false }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else { return false }
 
         let targetSession = sessions[index]
         if !force {
@@ -481,6 +674,7 @@ final class InboxStore: ObservableObject {
         do {
             let receipt = try await activeConnection.send(trimmed, to: targetSession, force: force)
             if activeConnection.isLive {
+                PocketHaptics.impact(.light)
                 if let currentIndex = sessions.firstIndex(where: { $0.id == id }) {
                     sessions[currentIndex].timeline.append(
                         TimelineEntry(kind: .system, text: receipt.summary, date: .now)
@@ -493,12 +687,14 @@ final class InboxStore: ObservableObject {
                         )
                     }
                 }
-                if receipt.reportedStatus == nil {
+                if receipt.reportedStatus == nil && !isRealtimeConnected {
                     await refreshSessions(silent: true)
                     await refreshTerminalOutput(for: id, silent: true)
                 }
+                return true
             } else {
-                notice = receipt.summary
+                showToast(receipt.summary, style: .info)
+                return false
             }
         } catch let liveError as LiveHerdrConnectionError {
             if case .sessionBlocked(let reason) = liveError, !force {
@@ -508,18 +704,30 @@ final class InboxStore: ObservableObject {
                     message: trimmed,
                     reason: reason
                 )
-                return
+                return true
             }
-            notice = "发送消息失败：\(liveError.localizedDescription)"
+            rollbackOptimisticUserEntry(trimmed, sessionID: id)
+            showToast("发送失败，草稿已保留", detail: liveError.localizedDescription, style: .error)
+            return false
         } catch let cliError as LiveHerdrCLIConnectionError {
-            if case .agentBlocked = cliError,
-               let currentIndex = sessions.firstIndex(where: { $0.id == id }),
-               let pendingIndex = sessions[currentIndex].timeline.lastIndex(where: { $0.kind == .user && $0.text == trimmed }) {
-                sessions[currentIndex].timeline.remove(at: pendingIndex)
-            }
-            notice = "发送消息失败：\(cliError.localizedDescription)"
+            rollbackOptimisticUserEntry(trimmed, sessionID: id)
+            showToast("发送失败，草稿已保留", detail: cliError.localizedDescription, style: .error)
+            return false
+        } catch let companionError as HostCompanionError {
+            rollbackOptimisticUserEntry(trimmed, sessionID: id)
+            showToast("发送失败，草稿已保留", detail: companionError.localizedDescription, style: .error)
+            return false
         } catch {
-            notice = "发送消息失败：\(error.localizedDescription)"
+            rollbackOptimisticUserEntry(trimmed, sessionID: id)
+            showToast("发送失败，草稿已保留", detail: error.localizedDescription, style: .error)
+            return false
+        }
+    }
+
+    private func rollbackOptimisticUserEntry(_ text: String, sessionID: UUID) {
+        if let currentIndex = sessions.firstIndex(where: { $0.id == sessionID }),
+           let pendingIndex = sessions[currentIndex].timeline.lastIndex(where: { $0.kind == .user && $0.text == text }) {
+            sessions[currentIndex].timeline.remove(at: pendingIndex)
         }
     }
 
@@ -598,6 +806,8 @@ final class InboxStore: ObservableObject {
             await liveConnection.close()
             self.liveConnection = nil
         }
+        isRealtimeConnected = false
+        diagnostics = nil
         lastRefreshError = nil
         lastSyncedAt = nil
         workspaces = []

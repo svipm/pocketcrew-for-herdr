@@ -63,6 +63,9 @@ protocol LiveAgentConnection: AgentConnection {
     var supportsInteractiveKeys: Bool { get }
     var supportsFocusAgent: Bool { get }
     var supportsAgentManagement: Bool { get }
+    var supportsCloseAgent: Bool { get }
+    var supportsHostCompanion: Bool { get }
+    var isRealtimeStreamActive: Bool { get }
     var knownWorkspaces: [HerdrCLIWorkspace] { get }
     var isTransportActive: Bool { get async }
 
@@ -73,6 +76,19 @@ protocol LiveAgentConnection: AgentConnection {
     func focusTerminal(_ address: String) async throws
     func launchAgent(_ request: LaunchAgentRequest) async throws -> String
     func renameAgent(_ address: String, to name: String) async throws
+    func closeAgent(_ address: String) async throws
+    func fetchDiagnostics() async throws -> HostDiagnosticsReport
+    func listDirectories(at path: String?) async throws -> HostDirectoryListing
+    func fetchGitStatus(at path: String) async throws -> HostGitStatusReport
+    func readHostClipboard() async throws -> String
+    func writeHostClipboard(_ text: String) async throws
+    func subscribeToPane(_ address: String?) async
+    func startRealtimeStream(
+        onSnapshot: @escaping @MainActor (HostCompanionSnapshot) -> Void,
+        onPaneOutput: @escaping @MainActor (String, String) -> Void,
+        onStateChanged: @escaping @MainActor (HostAgentStateEvent) -> Void,
+        onWarning: @escaping @MainActor (String) -> Void
+    )
     func openRemoteScreen(vncPassword: String?) async throws -> RemoteScreenSession
     func close() async
 }
@@ -81,6 +97,9 @@ extension LiveAgentConnection {
     var supportsInteractiveKeys: Bool { false }
     var supportsFocusAgent: Bool { false }
     var supportsAgentManagement: Bool { false }
+    var supportsCloseAgent: Bool { false }
+    var supportsHostCompanion: Bool { false }
+    var isRealtimeStreamActive: Bool { false }
     var knownWorkspaces: [HerdrCLIWorkspace] { [] }
 
     func sendKeys(_ keys: [AgentLogicalKey], to address: String) async throws {
@@ -102,6 +121,39 @@ extension LiveAgentConnection {
     func renameAgent(_ address: String, to name: String) async throws {
         throw LiveHerdrConnectionError.unsupportedControlAction
     }
+
+    func closeAgent(_ address: String) async throws {
+        throw LiveHerdrConnectionError.unsupportedControlAction
+    }
+
+    func fetchDiagnostics() async throws -> HostDiagnosticsReport {
+        throw LiveHerdrConnectionError.unsupportedControlAction
+    }
+
+    func listDirectories(at path: String?) async throws -> HostDirectoryListing {
+        throw LiveHerdrConnectionError.unsupportedControlAction
+    }
+
+    func fetchGitStatus(at path: String) async throws -> HostGitStatusReport {
+        throw LiveHerdrConnectionError.unsupportedControlAction
+    }
+
+    func readHostClipboard() async throws -> String {
+        throw LiveHerdrConnectionError.unsupportedControlAction
+    }
+
+    func writeHostClipboard(_ text: String) async throws {
+        throw LiveHerdrConnectionError.unsupportedControlAction
+    }
+
+    func subscribeToPane(_ address: String?) async {}
+
+    func startRealtimeStream(
+        onSnapshot: @escaping @MainActor (HostCompanionSnapshot) -> Void,
+        onPaneOutput: @escaping @MainActor (String, String) -> Void,
+        onStateChanged: @escaping @MainActor (HostAgentStateEvent) -> Void,
+        onWarning: @escaping @MainActor (String) -> Void
+    ) {}
 }
 
 @MainActor

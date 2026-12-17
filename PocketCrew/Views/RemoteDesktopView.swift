@@ -112,10 +112,20 @@ private extension RemoteKeyShortcut {
 
 @MainActor
 final class RemoteDesktopController: ObservableObject {
+    enum CursorPulseKind {
+        case primary
+        case secondary
+    }
+
     @Published var isLoading = true
     @Published var loadError: String?
     @Published var needsWebPageInput = true
+    @Published var pointerMode: RemotePointerMode = .direct
     @Published var dragModeEnabled = false
+    @Published var cursorPosition = CGPoint(x: 0.5, y: 0.5)
+    @Published private(set) var cursorPulseToken = 0
+    @Published private(set) var cursorPulseKind: CursorPulseKind = .primary
+    @Published private(set) var isCursorDragging = false
     @Published var latchedModifiers: Set<RemoteModifierKey> = []
     @Published private(set) var currentZoomScale: CGFloat = 1
     @Published var transientHint: String?
@@ -126,11 +136,17 @@ final class RemoteDesktopController: ObservableObject {
             currentZoomScale = zoomScale
         }
     }
+    private var lastMouseMoveSentAt: TimeInterval = 0
+    private var trailingMouseMoveTask: Task<Void, Never>?
+    private var transientHintTask: Task<Void, Never>?
 
     func reload() {
         loadError = nil
         isLoading = true
         zoomScale = 1
+        isCursorDragging = false
+        trailingMouseMoveTask?.cancel()
+        trailingMouseMoveTask = nil
         releaseAllModifiers()
         webView?.reload()
     }
@@ -140,7 +156,37 @@ final class RemoteDesktopController: ObservableObject {
         evaluateInputCall("resetZoom()")
     }
 
+    func setPointerMode(_ mode: RemotePointerMode) {
+        guard pointerMode != mode else { return }
+        pointerMode = mode
+        PocketHaptics.selection()
+        if mode == .trackpad {
+            sendMouseMove(to: cursorPosition, force: true)
+            showTransientHint("触控板模式 · 单指移光标 · 轻点左键 · 双指轻点右键")
+        } else {
+            isCursorDragging = false
+            showTransientHint("直触模式 · 直接点按屏幕操作")
+        }
+    }
+
+    func toggleDragMode() {
+        dragModeEnabled.toggle()
+        PocketHaptics.selection()
+        if !dragModeEnabled {
+            isCursorDragging = false
+        }
+    }
+
+    func cancelPendingTasks() {
+        trailingMouseMoveTask?.cancel()
+        trailingMouseMoveTask = nil
+        transientHintTask?.cancel()
+        transientHintTask = nil
+        isCursorDragging = false
+    }
+
     func toggleModifier(_ modifier: RemoteModifierKey) {
+        PocketHaptics.selection()
         if latchedModifiers.contains(modifier) {
             latchedModifiers.remove(modifier)
             sendKeyStrokes([RemoteKeyStroke(code: modifier.domCode, down: false, key: modifier.domKey, keyCode: modifier.keyCode)])
@@ -165,15 +211,41 @@ final class RemoteDesktopController: ObservableObject {
             return
         }
         sendText(text)
+        PocketHaptics.impact(.light)
         showTransientHint("已输入剪贴板文本（\(text.count) 字）")
     }
 
     private func showTransientHint(_ text: String) {
+        transientHintTask?.cancel()
         transientHint = text
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(1.8))
+        transientHintTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2.0))
+            guard !Task.isCancelled else { return }
             if self?.transientHint == text {
                 self?.transientHint = nil
+            }
+        }
+    }
+
+    private func triggerCursorPulse(_ kind: CursorPulseKind) {
+        cursorPulseKind = kind
+        cursorPulseToken &+= 1
+    }
+
+    private func sendMouseMove(to point: CGPoint, force: Bool = false) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if force || now - lastMouseMoveSentAt >= 0.016 {
+            trailingMouseMoveTask?.cancel()
+            trailingMouseMoveTask = nil
+            lastMouseMoveSentAt = now
+            evaluateInputCall("mouseMove(\(point.x),\(point.y))")
+        } else {
+            trailingMouseMoveTask?.cancel()
+            trailingMouseMoveTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(18))
+                guard !Task.isCancelled, let self else { return }
+                self.lastMouseMoveSentAt = ProcessInfo.processInfo.systemUptime
+                self.evaluateInputCall("mouseMove(\(self.cursorPosition.x),\(self.cursorPosition.y))")
             }
         }
     }
@@ -181,16 +253,52 @@ final class RemoteDesktopController: ObservableObject {
     func handleTouch(_ event: RemoteTouchEvent) {
         switch event {
         case .click(let point):
+            if cursorPosition != point {
+                cursorPosition = point
+            }
+            if pointerMode == .trackpad {
+                triggerCursorPulse(.primary)
+                PocketHaptics.impact(.light)
+            }
             evaluateInputCall("click(\(point.x),\(point.y))")
         case .doubleClick(let point):
+            if cursorPosition != point {
+                cursorPosition = point
+            }
+            if pointerMode == .trackpad {
+                triggerCursorPulse(.primary)
+                PocketHaptics.impact(.light)
+            }
             evaluateInputCall("doubleClick(\(point.x),\(point.y))")
         case .rightClick(let point):
+            if cursorPosition != point {
+                cursorPosition = point
+            }
+            if pointerMode == .trackpad {
+                triggerCursorPulse(.secondary)
+            }
             evaluateInputCall("rightClick(\(point.x),\(point.y))")
+        case .cursorMoved(let point):
+            if cursorPosition != point {
+                cursorPosition = point
+            }
+            sendMouseMove(to: point)
         case .dragBegan(let point):
+            if cursorPosition != point {
+                cursorPosition = point
+            }
+            isCursorDragging = (pointerMode == .trackpad)
             evaluateInputCall("dragStart(\(point.x),\(point.y))")
         case .dragMoved(let point):
+            if cursorPosition != point {
+                cursorPosition = point
+            }
             evaluateInputCall("dragMove(\(point.x),\(point.y))")
         case .dragEnded(let point):
+            if cursorPosition != point {
+                cursorPosition = point
+            }
+            isCursorDragging = false
             evaluateInputCall("dragEnd(\(point.x),\(point.y))")
         case .scroll(let center, let delta):
             if zoomScale > 1.01 {
@@ -294,6 +402,34 @@ final class RemoteDesktopController: ObservableObject {
                 }));
             };
             window.__pocketCrewRemoteInput = {
+                mouseMove: function(nx, ny) {
+                    var point = remotePoint(nx, ny);
+                    if (!point) return;
+                    var target = point.target;
+                    var mask = state.pointerMask || 0;
+                    var domButtons = ((mask & 1) ? 1 : 0) | ((mask & 4) ? 2 : 0) | ((mask & 2) ? 4 : 0);
+                    if (typeof PointerEvent === 'function') {
+                        target.dispatchEvent(new PointerEvent('pointermove', {
+                            pointerId: 1,
+                            pointerType: 'mouse',
+                            isPrimary: true,
+                            clientX: point.clientX,
+                            clientY: point.clientY,
+                            button: 0,
+                            buttons: domButtons,
+                            bubbles: true,
+                            cancelable: true
+                        }));
+                    }
+                    target.dispatchEvent(new MouseEvent('mousemove', {
+                        clientX: point.clientX,
+                        clientY: point.clientY,
+                        button: 0,
+                        buttons: domButtons,
+                        bubbles: true,
+                        cancelable: true
+                    }));
+                },
                 click: function(nx, ny) { click(nx, ny, 1); },
                 doubleClick: function(nx, ny) {
                     click(nx, ny, 1);
@@ -412,6 +548,9 @@ final class RemoteDesktopController: ObservableObject {
         })();
         """
         webView?.evaluateJavaScript(js, completionHandler: nil)
+        if pointerMode == .trackpad {
+            sendMouseMove(to: cursorPosition, force: true)
+        }
     }
 
     func sendShortcut(_ shortcut: RemoteKeyShortcut) {
@@ -524,12 +663,29 @@ struct RemoteDesktopView: View {
             .ignoresSafeArea(edges: .bottom)
 
             RemoteTouchSurface(
+                pointerMode: controller.pointerMode,
                 dragModeEnabled: controller.dragModeEnabled,
+                cursorPosition: $controller.cursorPosition,
                 onEvent: controller.handleTouch
             )
                 .ignoresSafeArea(edges: .bottom)
                 .allowsHitTesting(!controller.needsWebPageInput)
                 .accessibilityHidden(true)
+
+            if controller.pointerMode == .trackpad
+                && !controller.needsWebPageInput
+                && !controller.isLoading
+                && controller.loadError == nil {
+                RemoteVirtualCursorOverlay(
+                    normalizedPosition: controller.cursorPosition,
+                    pulseToken: controller.cursorPulseToken,
+                    pulseKind: controller.cursorPulseKind,
+                    isDragging: controller.isCursorDragging
+                )
+                .ignoresSafeArea(edges: .bottom)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
 
             RemoteKeyboardInput(
                 isActive: $keyboardActive,
@@ -593,7 +749,16 @@ struct RemoteDesktopView: View {
             }
 
             VStack {
-                topBar
+                if showControls {
+                    topBar
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                } else {
+                    HStack {
+                        Spacer()
+                        collapsedControlsPill
+                    }
+                    .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .topTrailing)))
+                }
                 Spacer()
                 if showControls {
                     shortcutBar
@@ -607,41 +772,68 @@ struct RemoteDesktopView: View {
         .onDisappear {
             keyboardActive = false
             controller.releaseAllModifiers()
+            controller.cancelPendingTasks()
         }
     }
 
+    private var collapsedControlsPill: some View {
+        Button {
+            PocketHaptics.selection()
+            withAnimation(.snappy(duration: 0.24)) {
+                showControls = true
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: controller.pointerMode.symbol)
+                    .font(.system(size: 11, weight: .semibold))
+                if controller.currentZoomScale > 1.01 {
+                    Text(String(format: "%.1fx", controller.currentZoomScale))
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                }
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .bold))
+            }
+            .foregroundStyle(.white.opacity(0.92))
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .glassEffect(.regular.tint(.black.opacity(0.42)), in: .capsule)
+        }
+        .buttonStyle(.plain)
+        .opacity(0.78)
+        .accessibilityLabel("展开远程桌面工具栏")
+    }
+
     private var topBar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Button(action: onClose) {
                 Label("返回", systemImage: "chevron.left")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 12)
                     .frame(height: 36)
-                    .glassEffect(.regular.tint(.black.opacity(0.35)), in: .capsule)
+                    .glassEffect(.regular.tint(.black.opacity(0.38)), in: .capsule)
             }
             .buttonStyle(.plain)
 
-            if showControls {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(session.title)
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    Text(session.isTunneled ? "SSH 加密隧道" : "Tailscale 直连")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.78))
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(.black.opacity(0.45), in: Capsule())
+            VStack(alignment: .leading, spacing: 1) {
+                Text(session.title)
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Text(session.isTunneled ? "SSH 加密隧道" : "Tailscale 直连")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.78))
+                    .lineLimit(1)
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(.black.opacity(0.48), in: Capsule())
 
             Spacer()
 
             if controller.currentZoomScale > 1.01 {
                 Button {
+                    PocketHaptics.selection()
                     controller.resetZoom()
                 } label: {
                     Text(String(format: "%.1fx", controller.currentZoomScale))
@@ -649,61 +841,109 @@ struct RemoteDesktopView: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 10)
                         .frame(height: 36)
-                        .glassEffect(.regular.tint(PocketPalette.accent.opacity(0.65)), in: .capsule)
+                        .glassEffect(.regular.tint(PocketPalette.accent.opacity(0.72)), in: .capsule)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("重置缩放为 100%")
             }
 
             Button {
+                PocketHaptics.impact(.light)
                 controller.reload()
             } label: {
                 Image(systemName: "arrow.clockwise")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: 36, height: 36)
-                    .glassEffect(.regular.tint(.black.opacity(0.35)), in: .circle)
+                    .glassEffect(.regular.tint(.black.opacity(0.38)), in: .circle)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("重新加载远程屏幕")
 
             Button {
-                withAnimation(.snappy(duration: 0.22)) {
-                    showControls.toggle()
+                PocketHaptics.selection()
+                withAnimation(.snappy(duration: 0.24)) {
+                    showControls = false
                 }
             } label: {
-                Image(systemName: showControls ? "eye.slash" : "keyboard")
-                    .font(.system(size: 14, weight: .semibold))
+                Label("收起", systemImage: "chevron.up")
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
-                    .glassEffect(.regular.tint(.black.opacity(0.35)), in: .circle)
+                    .padding(.horizontal, 10)
+                    .frame(height: 36)
+                    .glassEffect(.regular.tint(.black.opacity(0.38)), in: .capsule)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(showControls ? "隐藏工具栏" : "显示工具栏")
+            .accessibilityLabel("收起工具栏进入全屏")
         }
     }
 
+    private var pointerModeHintText: String {
+        switch controller.pointerMode {
+        case .direct:
+            return controller.dragModeEnabled
+                ? "拖拽模式已开启 · 单指按住拖动选区或窗口（双指仍可滚屏/缩放）"
+                : "点按单击 · 双击左键 · 长按右键 · 拖动滚动 · 捏合缩放"
+        case .trackpad:
+            return controller.dragModeEnabled
+                ? "触控板拖拽模式 · 单指拖动选区或窗口 · 双指滚屏/缩放"
+                : "单指移光标 · 轻点左键 · 双指轻点右键 · 长按拖动 · 双指滚动/缩放"
+        }
+    }
+
+    private var pointerModeSwitchPill: some View {
+        HStack(spacing: 2) {
+            ForEach(RemotePointerMode.allCases) { mode in
+                let isSelected = controller.pointerMode == mode
+                Button {
+                    controller.setPointerMode(mode)
+                } label: {
+                    Label(mode.rawValue, systemImage: mode.symbol)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(isSelected ? .white : .white.opacity(0.74))
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                        .background {
+                            if isSelected {
+                                Capsule()
+                                    .fill(PocketPalette.accent.opacity(0.9))
+                            }
+                        }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(mode.rawValue)模式")
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .padding(2)
+        .glassEffect(.regular.tint(.black.opacity(0.5)), in: .capsule)
+    }
+
     private var shortcutBar: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 5) {
             if let hint = controller.transientHint {
                 Text(hint)
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 11)
                     .padding(.vertical, 4)
-                    .background(.black.opacity(0.65), in: Capsule())
+                    .background(.black.opacity(0.68), in: Capsule())
                     .transition(.opacity)
             } else {
-                Text(controller.dragModeEnabled
-                     ? "拖拽模式已开启 · 单指按住拖动选区或窗口（双指仍可滚屏/缩放）"
-                     : "点按单击 · 双击左键 · 长按右键 · 拖动滚动 · 捏合缩放")
+                Text(pointerModeHintText)
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(controller.dragModeEnabled ? PocketPalette.amber : .white.opacity(0.78))
+                    .foregroundStyle(controller.dragModeEnabled ? Color(red: 1.0, green: 0.78, blue: 0.36) : .white.opacity(0.86))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 3)
+                    .background(.black.opacity(0.45), in: Capsule())
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
+                    pointerModeSwitchPill
+
                     Button {
+                        PocketHaptics.selection()
                         keyboardActive.toggle()
                     } label: {
                         Label(keyboardActive ? "收起键盘" : "键盘", systemImage: "keyboard")
@@ -717,7 +957,7 @@ struct RemoteDesktopView: View {
                     .accessibilityHint("打开 iOS 键盘，文字将发送到远程电脑当前焦点")
 
                     Button {
-                        controller.dragModeEnabled.toggle()
+                        controller.toggleDragMode()
                     } label: {
                         Label("拖拽", systemImage: controller.dragModeEnabled ? "hand.draw.fill" : "hand.draw")
                             .font(.caption.weight(.semibold))
@@ -725,7 +965,7 @@ struct RemoteDesktopView: View {
                             .padding(.horizontal, 11)
                             .frame(height: 34)
                             .glassEffect(
-                                .regular.tint(controller.dragModeEnabled ? PocketPalette.amber.opacity(0.85) : .black.opacity(0.45)),
+                                .regular.tint(controller.dragModeEnabled ? PocketPalette.amber.opacity(0.88) : .black.opacity(0.48)),
                                 in: .capsule
                             )
                     }
@@ -740,7 +980,7 @@ struct RemoteDesktopView: View {
                             .foregroundStyle(.white)
                             .padding(.horizontal, 11)
                             .frame(height: 34)
-                            .glassEffect(.regular.tint(.black.opacity(0.45)), in: .capsule)
+                            .glassEffect(.regular.tint(.black.opacity(0.48)), in: .capsule)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("将 iPhone 剪贴板文本发送到远端焦点")
@@ -756,7 +996,7 @@ struct RemoteDesktopView: View {
                                 .padding(.horizontal, 11)
                                 .frame(height: 34)
                                 .glassEffect(
-                                    .regular.tint(isLatched ? PocketPalette.violet.opacity(0.85) : .black.opacity(0.45)),
+                                    .regular.tint(isLatched ? PocketPalette.violet.opacity(0.88) : .black.opacity(0.48)),
                                     in: .capsule
                                 )
                         }
@@ -766,6 +1006,7 @@ struct RemoteDesktopView: View {
 
                     ForEach(RemoteKeyShortcut.allCases) { shortcut in
                         Button {
+                            PocketHaptics.impact(.light)
                             controller.sendShortcut(shortcut)
                         } label: {
                             Group {
@@ -781,7 +1022,7 @@ struct RemoteDesktopView: View {
                                 }
                             }
                             .foregroundStyle(.white)
-                            .glassEffect(.regular.tint(.black.opacity(0.45)), in: .capsule)
+                            .glassEffect(.regular.tint(.black.opacity(0.48)), in: .capsule)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(shortcut.accessibilityLabel)
@@ -791,6 +1032,93 @@ struct RemoteDesktopView: View {
                 .padding(.vertical, 4)
             }
         }
+    }
+}
+
+private struct RemoteVirtualCursorOverlay: View {
+    let normalizedPosition: CGPoint
+    let pulseToken: Int
+    let pulseKind: RemoteDesktopController.CursorPulseKind
+    let isDragging: Bool
+
+    @State private var pulseProgress: CGFloat = 1
+
+    private var pulseColor: Color {
+        switch pulseKind {
+        case .primary:
+            return Color(red: 0.25, green: 0.85, blue: 0.70)
+        case .secondary:
+            return Color(red: 1.0, green: 0.72, blue: 0.26)
+        }
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let x = min(max(normalizedPosition.x, 0), 1) * proxy.size.width
+            let y = min(max(normalizedPosition.y, 0), 1) * proxy.size.height
+
+            ZStack {
+                if pulseToken > 0 {
+                    Circle()
+                        .stroke(
+                            pulseColor.opacity(max(0, 1 - pulseProgress)),
+                            lineWidth: max(0.8, 2.2 * (1 - pulseProgress * 0.45))
+                        )
+                        .frame(width: 28, height: 28)
+                        .scaleEffect(0.28 + pulseProgress * 1.25)
+                        .position(x: x, y: y)
+                }
+
+                if isDragging {
+                    Circle()
+                        .fill(Color(red: 1.0, green: 0.72, blue: 0.26).opacity(0.25))
+                        .overlay {
+                            Circle()
+                                .strokeBorder(Color(red: 1.0, green: 0.72, blue: 0.26), lineWidth: 1.5)
+                        }
+                        .frame(width: 16, height: 16)
+                        .position(x: x, y: y)
+                }
+
+                ZStack {
+                    PointerArrowShape()
+                        .stroke(.white, style: StrokeStyle(lineWidth: 2.8, lineCap: .round, lineJoin: .round))
+                    PointerArrowShape()
+                        .fill(Color(white: 0.08))
+                }
+                .frame(width: 18, height: 27)
+                .shadow(color: .black.opacity(0.45), radius: 3.5, x: 0, y: 1.5)
+                .position(x: x + 9, y: y + 13.5)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .onChange(of: pulseToken) { _, _ in
+            var resetTransaction = Transaction()
+            resetTransaction.disablesAnimations = true
+            withTransaction(resetTransaction) {
+                pulseProgress = 0
+            }
+            withAnimation(.easeOut(duration: 0.34)) {
+                pulseProgress = 1
+            }
+        }
+    }
+}
+
+private struct PointerArrowShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let sx = rect.width / 16.0
+        let sy = rect.height / 24.0
+        var path = Path()
+        path.move(to: CGPoint(x: 0 * sx, y: 0 * sy))
+        path.addLine(to: CGPoint(x: 0 * sx, y: 19.6 * sy))
+        path.addLine(to: CGPoint(x: 4.8 * sx, y: 15.2 * sy))
+        path.addLine(to: CGPoint(x: 8.6 * sx, y: 23.0 * sy))
+        path.addLine(to: CGPoint(x: 11.4 * sx, y: 21.6 * sy))
+        path.addLine(to: CGPoint(x: 7.6 * sx, y: 13.8 * sy))
+        path.addLine(to: CGPoint(x: 14.2 * sx, y: 13.8 * sy))
+        path.closeSubpath()
+        return path
     }
 }
 
