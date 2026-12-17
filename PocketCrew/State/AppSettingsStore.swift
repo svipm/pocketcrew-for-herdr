@@ -117,7 +117,7 @@ final class AppSettingsStore: ObservableObject {
         self.appLockEnabled = lockEnabled
         self.isLocked = lockEnabled
 
-        if let savedPrompts = userDefaults.stringArray(forKey: Keys.quickPrompts), !savedPrompts.isEmpty {
+        if let savedPrompts = userDefaults.stringArray(forKey: Keys.quickPrompts) {
             self.quickPrompts = savedPrompts
         } else {
             self.quickPrompts = Self.defaultQuickPrompts
@@ -154,8 +154,8 @@ final class AppSettingsStore: ObservableObject {
     }
 
     @discardableResult
-    func authenticate(reason: String = "验证身份以解锁 PocketCrew") async -> Bool {
-        guard appLockEnabled else {
+    func authenticate(reason: String = "验证身份以解锁 PocketCrew", forcePrompt: Bool = false) async -> Bool {
+        guard appLockEnabled || forcePrompt else {
             isLocked = false
             return true
         }
@@ -172,10 +172,14 @@ final class AppSettingsStore: ObservableObject {
 
         do {
             let success = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
-            isLocked = !success
+            if appLockEnabled {
+                isLocked = !success
+            }
             return success
         } catch {
-            isLocked = true
+            if appLockEnabled {
+                isLocked = true
+            }
             return false
         }
     }

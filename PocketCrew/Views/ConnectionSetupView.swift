@@ -27,6 +27,7 @@ struct ConnectionSetupView: View {
     @State private var password = ""
     @State private var privateKey = ""
     @State private var privateKeyFileName: String?
+    @State private var existingCredentialKind: SSHCredentialEntryMode?
 
     @State private var integrationMode: HerdrIntegrationMode = .herdrCLI
     @State private var remoteShell: RemoteShellKind = .posix
@@ -91,7 +92,9 @@ struct ConnectionSetupView: View {
                 switch credentialMode {
                 case .password:
                     SecureField(
-                        editingProfile == nil ? "输入 SSH 登录密码" : "留空保留原钥匙串密码",
+                        editingProfile == nil
+                            ? "输入 SSH 登录密码"
+                            : (existingCredentialKind == .password ? "已保存钥匙串密码（留空保留）" : "输入新的 SSH 密码"),
                         text: $password
                     )
                     .textContentType(.password)
@@ -101,7 +104,12 @@ struct ConnectionSetupView: View {
                             isPickingKey = true
                         } label: {
                             Label(
-                                privateKeyFileName ?? (editingProfile == nil ? "选择 OpenSSH 私钥文件" : "更换私钥文件（留空保留原密钥）"),
+                                privateKeyFileName
+                                    ?? (editingProfile == nil
+                                        ? "选择 OpenSSH 私钥文件"
+                                        : (existingCredentialKind == .privateKey
+                                            ? "已保存钥匙串私钥（点击可更换）"
+                                            : "选择新的 OpenSSH 私钥文件")),
                                 systemImage: "key.horizontal"
                             )
                         }
@@ -237,6 +245,19 @@ struct ConnectionSetupView: View {
         .onAppear {
             if let initialEditingProfile, editingProfile == nil {
                 loadForEditing(initialEditingProfile)
+            }
+        }
+        .task(id: initialEditingProfile?.id) {
+            guard let profile = initialEditingProfile else { return }
+            if let saved = try? await inbox.credentialStore.load(id: profile.credentialID) {
+                switch saved {
+                case .password:
+                    existingCredentialKind = .password
+                    credentialMode = .password
+                case .privateKey:
+                    existingCredentialKind = .privateKey
+                    credentialMode = .privateKey
+                }
             }
         }
     }

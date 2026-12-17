@@ -237,6 +237,23 @@ struct HerdrCLIWorkspace: Codable, Equatable, Identifiable, Sendable {
     let number: Int?
     let agentStatus: String?
     let focused: Bool?
+    let cwd: String?
+
+    init(
+        workspaceID: String,
+        label: String? = nil,
+        number: Int? = nil,
+        agentStatus: String? = nil,
+        focused: Bool? = nil,
+        cwd: String? = nil
+    ) {
+        self.workspaceID = workspaceID
+        self.label = label
+        self.number = number
+        self.agentStatus = agentStatus
+        self.focused = focused
+        self.cwd = cwd
+    }
 
     var id: String { workspaceID }
 
@@ -251,6 +268,7 @@ struct HerdrCLIWorkspace: Codable, Equatable, Identifiable, Sendable {
         case number
         case agentStatus = "agent_status"
         case focused
+        case cwd
     }
 }
 

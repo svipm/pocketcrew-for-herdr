@@ -141,6 +141,15 @@ struct InboxView: View {
                     self.selectedWorkspaceID = nil
                 }
             }
+            #if DEBUG
+            .onChange(of: inbox.sessions.count) { _, _ in
+                if ProcessInfo.processInfo.arguments.contains("--debug-open-first-session"),
+                   navigationPath.isEmpty,
+                   let first = inbox.sessions.first {
+                    navigationPath.append(first.id)
+                }
+            }
+            #endif
         }
     }
 
@@ -212,9 +221,7 @@ struct InboxView: View {
                     .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(PocketPalette.muted)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(PocketPalette.surface, in: Capsule())
+            .padding(.horizontal, 4)
         }
     }
 
@@ -308,7 +315,11 @@ struct InboxView: View {
             } else {
                 Section {
                     ForEach(visibleSessions) { session in
-                        NavigationLink(value: session.id) {
+                        ZStack {
+                            NavigationLink(value: session.id) {
+                                EmptyView()
+                            }
+                            .opacity(0)
                             SessionCard(session: session, compact: false)
                         }
                         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
@@ -712,8 +723,13 @@ struct SessionCard: View {
             }
 
             HStack(spacing: 6) {
-                Label(session.branch, systemImage: "arrow.branch")
-                    .lineLimit(1)
+                if let addr = session.terminalAddress, session.branch == addr {
+                    Label(addr, systemImage: "terminal")
+                        .lineLimit(1)
+                } else {
+                    Label(session.branch, systemImage: "arrow.branch")
+                        .lineLimit(1)
+                }
                 if let ws = session.workspaceLabel, !ws.isEmpty {
                     Text("·")
                     Label(ws, systemImage: "square.stack.3d.up")

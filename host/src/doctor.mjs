@@ -126,6 +126,19 @@ export async function ensureSSHPrivateKey(keyPath) {
   };
 }
 
+function summarizeHerdrServerDetail(rawDetail) {
+  const text = String(rawDetail || "").trim();
+  if (!text) return "运行中";
+  const versionMatch = text.match(/version:\s*([^\s\r\n]+)/i);
+  const protoMatch = text.match(/private_protocol:\s*([^\s\r\n]+)/i);
+  if (versionMatch) {
+    return protoMatch
+      ? `运行中 · v${versionMatch[1]} (protocol ${protoMatch[1]})`
+      : `运行中 · v${versionMatch[1]}`;
+  }
+  return text.split(/\r?\n/)[0];
+}
+
 export async function runHostDiagnostics(config, herdrBridge) {
   const [herdrVersion, herdrServer, sshListening, screenReachable, fingerprint] = await Promise.all([
     herdrBridge.getVersion(),
@@ -155,7 +168,9 @@ export async function runHostDiagnostics(config, herdrBridge) {
       id: "herdr_server",
       title: "Herdr 服务进程",
       status: herdrServer.ok ? "ok" : "warning",
-      detail: herdrServer.ok ? herdrServer.detail || "运行中" : "未检测到运行中的 Herdr 服务，请在电脑上启动 herdr",
+      detail: herdrServer.ok
+        ? summarizeHerdrServerDetail(herdrServer.detail)
+        : "未检测到运行中的 Herdr 服务，请在电脑上启动 herdr",
     },
     {
       id: "ssh",

@@ -18,6 +18,7 @@ struct SessionDetailView: View {
     let sessionID: UUID
 
     @State private var selectedTab: SessionDetailTab = .terminal
+    @State private var wrapTerminalLines = true
     @State private var draft = ""
     @State private var isSending = false
     @State private var showingTerminal = false
@@ -84,6 +85,7 @@ struct SessionDetailView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 2) {
@@ -111,7 +113,7 @@ struct SessionDetailView: View {
 
                         if inbox.supportsAgentManagement {
                             Button {
-                                renameDraft = session.title
+                                renameDraft = LaunchAgentRequest.isValidAgentName(session.title) ? session.title : ""
                                 showingRenameAlert = true
                             } label: {
                                 Label("重命名 Agent", systemImage: "pencil")
@@ -316,7 +318,11 @@ struct SessionDetailView: View {
                     .frame(width: 37, height: 37)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("\(session.agent) · \(session.model)")
+                    Text(
+                        session.model.caseInsensitiveCompare(session.agent) == .orderedSame
+                            ? session.agent
+                            : "\(session.agent) · \(session.model)"
+                    )
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(PocketPalette.ink)
                         .lineLimit(1)
@@ -380,6 +386,19 @@ struct SessionDetailView: View {
                     Spacer()
 
                     Button {
+                        PocketHaptics.selection()
+                        wrapTerminalLines.toggle()
+                    } label: {
+                        Image(systemName: wrapTerminalLines ? "text.alignleft" : "arrow.left.and.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(PocketPalette.terminalForeground.opacity(0.84))
+                            .frame(width: 28, height: 28)
+                            .background(.white.opacity(0.08), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(wrapTerminalLines ? "切换为横向滚动" : "切换为自动换行")
+
+                    Button {
                         copyTerminalOutput(session.terminalText)
                     } label: {
                         Image(systemName: "doc.on.doc")
@@ -438,11 +457,12 @@ struct SessionDetailView: View {
                 }
 
                 ScrollViewReader { proxy in
-                    ScrollView(.vertical) {
+                    ScrollView(wrapTerminalLines ? [.vertical] : [.vertical, .horizontal]) {
                         VStack(alignment: .leading, spacing: 0) {
                             ANSITerminalTextView(
                                 rawText: session.terminalText,
-                                fontSize: settings.terminalFontSize
+                                fontSize: settings.terminalFontSize,
+                                wrapLines: wrapTerminalLines
                             )
                             .equatable()
                             .padding(12)
@@ -452,6 +472,7 @@ struct SessionDetailView: View {
                                 .id(terminalBottomID)
                         }
                     }
+                    .scrollDismissesKeyboard(.interactively)
                     .refreshable {
                         await refreshLiveOutput(silent: false)
                         await inbox.refreshSessions(silent: true)
@@ -471,7 +492,7 @@ struct SessionDetailView: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
 
-            if session.isLiveSession {
+            if session.isLiveSession && (!composerFocused || session.status == .needsYou) {
                 quickKeyControlBar(session)
             }
         }
@@ -581,6 +602,37 @@ struct SessionDetailView: View {
                     .padding(.top, 48)
                 } else {
                     LazyVStack(spacing: 12) {
+                        if session.isLiveSession && !session.timeline.contains(where: { $0.kind == .user || $0.kind == .agent }) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "sparkles")
+                                        .foregroundStyle(PocketPalette.accent)
+                                    Text("当前 Agent 摘要")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(PocketPalette.muted)
+                                    Spacer()
+                                    Button("查看实时终端") {
+                                        selectedTab = .terminal
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(PocketPalette.accent)
+                                }
+                                Text(session.summary)
+                                    .font(.subheadline)
+                                    .foregroundStyle(PocketPalette.ink)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Text("在下方发送消息后会在此记录每轮对话，完整实时输出可在「实时终端」中查看。")
+                                    .font(.caption2)
+                                    .foregroundStyle(PocketPalette.muted)
+                            }
+                            .padding(14)
+                            .background(PocketPalette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .strokeBorder(PocketPalette.line, lineWidth: 1)
+                            }
+                        }
+
                         ForEach(session.timeline) { entry in
                             TimelineBubble(
                                 entry: entry,
@@ -597,6 +649,7 @@ struct SessionDetailView: View {
                     .padding(.vertical, 14)
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .refreshable {
                 await refreshLiveOutput(silent: false)
                 await inbox.refreshSessions(silent: true)
@@ -688,6 +741,7 @@ struct SessionDetailView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
         }
+        .scrollDismissesKeyboard(.interactively)
         .refreshable {
             await loadGitStatus(force: true)
         }
@@ -919,7 +973,7 @@ struct SessionDetailView: View {
         let canSend = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isSending
 
         return VStack(spacing: 8) {
-            if !settings.quickPrompts.isEmpty {
+            if !composerFocused && !settings.quickPrompts.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 7) {
                         ForEach(Array(settings.quickPrompts.enumerated()), id: \.offset) { _, prompt in
@@ -996,10 +1050,12 @@ struct SessionDetailView: View {
             }
             .padding(.horizontal, 12)
 
-            Text(inbox.isLive ? "SSH 直连 \(session.computer) · 通过 \(inbox.activeBackendTitle) 发送" : "尚未连接到电脑")
-                .font(.caption2)
-                .foregroundStyle(PocketPalette.muted)
-                .padding(.horizontal, 12)
+            if !composerFocused {
+                Text(inbox.isLive ? "SSH 直连 \(session.computer) · 通过 \(inbox.activeBackendTitle) 发送" : "尚未连接到电脑")
+                    .font(.caption2)
+                    .foregroundStyle(PocketPalette.muted)
+                    .padding(.horizontal, 12)
+            }
         }
         .padding(.top, 9)
         .padding(.bottom, 8)
@@ -1096,18 +1152,21 @@ struct SessionDetailView: View {
 private struct ANSITerminalTextView: View, Equatable {
     let rawText: String
     let fontSize: Double
+    var wrapLines: Bool = true
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.rawText == rhs.rawText && lhs.fontSize == rhs.fontSize
+        lhs.rawText == rhs.rawText && lhs.fontSize == rhs.fontSize && lhs.wrapLines == rhs.wrapLines
     }
 
     var body: some View {
-        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let displayText = trimmed.isEmpty ? "正在读取终端输出…" : rawText
+        let normalized = rawText.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "")
+        let trimmed = normalized.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayText = trimmed.isEmpty ? "正在读取终端输出…" : normalized
 
         Text(ANSITerminalParser.parse(displayText, fontSize: CGFloat(fontSize)))
             .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: !wrapLines, vertical: true)
+            .frame(maxWidth: wrapLines ? .infinity : nil, alignment: .leading)
     }
 }
 

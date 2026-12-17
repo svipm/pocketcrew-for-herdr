@@ -226,7 +226,7 @@ struct HostDirectoryPickerSheet: View {
     }
 
     private func pathBreadcrumbCard(_ listing: HostDirectoryListing) -> some View {
-        let segments = breadcrumbSegments(for: listing.path)
+        let segments = breadcrumbSegments(for: listing.path, rootPath: listing.rootPath)
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
@@ -442,39 +442,51 @@ struct HostDirectoryPickerSheet: View {
         let path: String
     }
 
-    private func breadcrumbSegments(for path: String) -> [BreadcrumbSegment] {
+    private func breadcrumbSegments(for path: String, rootPath: String? = nil) -> [BreadcrumbSegment] {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
 
         let isWindows = trimmed.contains("\\") && !trimmed.contains("/")
+        var allSegments: [BreadcrumbSegment] = []
+
         if isWindows {
             let parts = trimmed.split(separator: "\\", omittingEmptySubsequences: true).map(String.init)
-            var result: [BreadcrumbSegment] = []
             var running = ""
             for (index, part) in parts.enumerated() {
                 if index == 0 {
                     running = part + "\\"
-                    result.append(BreadcrumbSegment(title: part, path: running))
+                    allSegments.append(BreadcrumbSegment(title: part, path: running))
                 } else {
                     running = running.hasSuffix("\\") ? running + part : running + "\\" + part
-                    result.append(BreadcrumbSegment(title: part, path: running))
+                    allSegments.append(BreadcrumbSegment(title: part, path: running))
                 }
             }
-            return result
+        } else {
+            if trimmed.hasPrefix("/") {
+                allSegments.append(BreadcrumbSegment(title: "/", path: "/"))
+            }
+            let parts = trimmed.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+            var running = ""
+            for part in parts {
+                running = trimmed.hasPrefix("/")
+                    ? running + "/" + part
+                    : (running.isEmpty ? part : running + "/" + part)
+                allSegments.append(BreadcrumbSegment(title: part, path: running))
+            }
         }
 
-        var result: [BreadcrumbSegment] = []
-        if trimmed.hasPrefix("/") {
-            result.append(BreadcrumbSegment(title: "/", path: "/"))
+        // Filter out unreachable ancestor segments above the host's allowed root so tapping
+        // any breadcrumb segment never hits a 403 Forbidden error.
+        guard let rawRoot = rootPath?.trimmingCharacters(in: .whitespacesAndNewlines), !rawRoot.isEmpty else {
+            return allSegments
         }
-        let parts = trimmed.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-        var running = ""
-        for part in parts {
-            running = trimmed.hasPrefix("/")
-                ? running + "/" + part
-                : (running.isEmpty ? part : running + "/" + part)
-            result.append(BreadcrumbSegment(title: part, path: running))
+        let normalizedRoot = isWindows ? rawRoot.lowercased() : rawRoot
+        if let rootIdx = allSegments.firstIndex(where: { seg in
+            let cmp = isWindows ? seg.path.lowercased() : seg.path
+            return cmp == normalizedRoot || cmp.trimmingCharacters(in: CharacterSet(charactersIn: "/\\")) == normalizedRoot.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+        }) {
+            return Array(allSegments[rootIdx...])
         }
-        return result
+        return allSegments
     }
 }

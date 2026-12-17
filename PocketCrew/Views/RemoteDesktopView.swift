@@ -1157,6 +1157,12 @@ private struct NoVNCWebView: UIViewRepresentable {
         controller.webView = uiView
     }
 
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        uiView.stopLoading()
+        uiView.navigationDelegate = nil
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "pocketCrewInteractionMode")
+    }
+
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         private let vncPassword: String?
         private weak var controller: RemoteDesktopController?

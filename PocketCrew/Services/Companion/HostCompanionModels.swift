@@ -54,6 +54,7 @@ struct HostDirectoryEntry: Codable, Identifiable, Equatable, Sendable {
 
 struct HostDirectoryListing: Codable, Equatable, Sendable {
     let path: String
+    let rootPath: String?
     let parent: String?
     let isGitRepo: Bool
     let directories: [HostDirectoryEntry]
@@ -112,7 +113,8 @@ struct HostCompanionSnapshot: Codable, Equatable, Sendable {
                 label: ws.title,
                 number: nil,
                 agentStatus: nil,
-                focused: ws.focused
+                focused: ws.focused,
+                cwd: ws.cwd
             )
         }
     }

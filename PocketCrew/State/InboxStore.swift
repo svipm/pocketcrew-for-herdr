@@ -27,6 +27,11 @@ struct PendingForceSend: Identifiable, Equatable {
     let reason: String
 }
 
+enum LaunchAgentOutcome: Equatable {
+    case launched(sessionID: UUID?)
+    case failed(String)
+}
+
 @MainActor
 final class InboxStore: ObservableObject {
     @Published private(set) var sessions: [AgentSession] = []
@@ -55,6 +60,7 @@ final class InboxStore: ObservableObject {
     private var liveConnection: (any LiveAgentConnection)?
     private var didAttemptInitialAutoConnect = false
     private var subscribedSessionID: UUID?
+    private var connectionGeneration: UInt64 = 0
 
     init(
         connection: (any AgentConnection)? = nil,
@@ -208,7 +214,11 @@ final class InboxStore: ObservableObject {
     }
 
     func connect(to profile: HostProfile) async {
+        connectionGeneration &+= 1
+        let expectedGeneration = connectionGeneration
         await disconnectInternal()
+        guard connectionGeneration == expectedGeneration else { return }
+
         activeProfile = profile
         lastRefreshError = nil
         diagnostics = nil
@@ -217,6 +227,10 @@ final class InboxStore: ObservableObject {
 
         do {
             let connection = try await establishLiveConnection(for: profile)
+            guard connectionGeneration == expectedGeneration else {
+                await connection.close()
+                return
+            }
             liveConnection = connection
             connectionState = .connected(
                 hostName: profile.name,
@@ -230,6 +244,7 @@ final class InboxStore: ObservableObject {
                 Task { await self.runDiagnostics(silent: true) }
             }
         } catch let sshError as SSHSessionError {
+            guard connectionGeneration == expectedGeneration else { return }
             if case .hostKeyApprovalRequired(_, let fingerprint) = sshError {
                 connectionState = .disconnected
                 pendingHostKeyApproval = PendingHostKeyApproval(profile: profile, fingerprint: fingerprint)
@@ -238,6 +253,7 @@ final class InboxStore: ObservableObject {
             connectionState = .failed(hostName: profile.name, message: sshError.localizedDescription)
             showToast("连接 \(profile.name) 失败", detail: sshError.localizedDescription, style: .error)
         } catch {
+            guard connectionGeneration == expectedGeneration else { return }
             connectionState = .failed(hostName: profile.name, message: error.localizedDescription)
             showToast("连接 \(profile.name) 失败", detail: error.localizedDescription, style: .error)
         }
@@ -247,6 +263,9 @@ final class InboxStore: ObservableObject {
     func reconnectActiveHostIfNeeded() async {
         guard let profile = activeProfile, !isReconnecting else { return }
         if let liveConnection, await liveConnection.isTransportActive {
+            if liveConnection.supportsHostCompanion && !liveConnection.isRealtimeStreamActive {
+                attachRealtimeStream(to: liveConnection)
+            }
             return
         }
         guard case .connected = connectionState else { return }
@@ -325,7 +344,6 @@ final class InboxStore: ObservableObject {
             isRealtimeConnected = false
             return
         }
-        isRealtimeConnected = true
         connection.startRealtimeStream(
             onSnapshot: { [weak self] snapshot in
                 guard let self, let activeConn = self.liveConnection else { return }
@@ -339,8 +357,11 @@ final class InboxStore: ObservableObject {
                 guard let self else { return }
                 if let idx = self.sessions.firstIndex(where: { $0.terminalAddress == paneId }) {
                     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    self.sessions[idx].terminalText = trimmed.isEmpty ? "（终端暂无可显示文本）" : text
-                    self.sessions[idx].updatedAt = .now
+                    let normalized = trimmed.isEmpty ? "（终端暂无可显示文本）" : text
+                    if self.sessions[idx].terminalText != normalized {
+                        self.sessions[idx].terminalText = normalized
+                        self.sessions[idx].updatedAt = .now
+                    }
                     self.lastSyncedAt = .now
                 }
             },
@@ -355,6 +376,9 @@ final class InboxStore: ObservableObject {
             },
             onWarning: { [weak self] message in
                 self?.lastRefreshError = message
+            },
+            onConnectionStateChanged: { [weak self] connected in
+                self?.isRealtimeConnected = connected
             }
         )
 
@@ -388,6 +412,7 @@ final class InboxStore: ObservableObject {
     }
 
     func disconnect() async {
+        connectionGeneration &+= 1
         await disconnectInternal()
     }
 
@@ -599,12 +624,14 @@ final class InboxStore: ObservableObject {
         }
     }
 
-    /// Launches a new Herdr Agent and returns the newly created session's UUID if discovered in snapshot.
-    func launchAgent(_ request: LaunchAgentRequest) async -> UUID? {
+    /// Launches a new Herdr Agent and returns explicit success/failure so the launcher sheet
+    /// preserves user input when launch fails.
+    func launchAgent(_ request: LaunchAgentRequest) async -> LaunchAgentOutcome {
         await reconnectActiveHostIfNeeded()
         guard let liveConnection else {
-            showToast("请先连接到电脑", style: .warning)
-            return nil
+            let msg = "请先连接到电脑。"
+            showToast(msg, style: .warning)
+            return .failed(msg)
         }
 
         isLaunchingAgent = true
@@ -615,10 +642,11 @@ final class InboxStore: ObservableObject {
             await refreshSessions(silent: true)
             let createdID = sessions.first(where: { $0.terminalAddress == paneID })?.id
             showToast("已启动 \(request.kind.displayName)", detail: "\(request.name) · \(paneID)", style: .success)
-            return createdID
+            return .launched(sessionID: createdID)
         } catch {
-            showToast("启动新 Agent 失败", detail: error.localizedDescription, style: .error)
-            return nil
+            let msg = error.localizedDescription
+            showToast("启动新 Agent 失败", detail: msg, style: .error)
+            return .failed(msg)
         }
     }
 
@@ -808,6 +836,8 @@ final class InboxStore: ObservableObject {
         }
         isRealtimeConnected = false
         diagnostics = nil
+        pendingForceSend = nil
+        subscribedSessionID = nil
         lastRefreshError = nil
         lastSyncedAt = nil
         workspaces = []
@@ -818,7 +848,15 @@ final class InboxStore: ObservableObject {
     private static func isDisconnectError(_ error: Error) -> Bool {
         if let sshError = error as? SSHSessionError {
             switch sshError {
-            case .disconnected, .channelCreationFailed:
+            case .disconnected, .channelCreationFailed, .connectionTimedOut:
+                return true
+            default:
+                return false
+            }
+        }
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .cannotConnectToHost, .networkConnectionLost, .notConnectedToInternet, .timedOut, .cannotFindHost:
                 return true
             default:
                 return false

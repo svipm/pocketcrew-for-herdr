@@ -167,6 +167,7 @@ test("fs-git enforces root boundary and lists directories cleanly", async () => 
   assert.equal(isPathWithinRoots(path.dirname(tmp), [tmp]), false);
 
   const listed = listDirectories(tmp, [tmp]);
+  assert.equal(listed.rootPath, path.resolve(tmp));
   assert.equal(listed.directories.length, 2);
   // Git repos sorted first
   assert.equal(listed.directories[0].name, "alpha-repo");
@@ -175,6 +176,38 @@ test("fs-git enforces root boundary and lists directories cleanly", async () => 
 
   const nonGit = await getGitStatusAndDiff(plainDir, [tmp]);
   assert.equal(nonGit.isGitRepo, false);
+});
+
+test("normalizeHerdrSnapshot handles Herdr 0.9.5 top-level panes, real title summary, and non-git branch null", () => {
+  const tmp = makeTempDir();
+  const snap = normalizeHerdrSnapshot({
+    result: {
+      type: "session_snapshot",
+      snapshot: {
+        version: "0.9.5",
+        workspaces: [{ workspace_id: "w1", label: "~", focused: true }],
+        tabs: [{ tab_id: "w1:t1", workspace_id: "w1", label: "Work" }],
+        panes: [{ pane_id: "w1:p1", workspace_id: "w1", tab_id: "w1:t1", cwd: tmp, foreground_cwd: tmp }],
+        agents: [
+          {
+            pane_id: "w1:p1",
+            workspace_id: "w1",
+            name: "codex-abc",
+            agent: "codex",
+            agent_status: "idle",
+            cwd: tmp,
+            terminal_title_stripped: "Fixing login bug",
+            revision: 7,
+          },
+        ],
+      },
+    },
+  });
+
+  assert.equal(snap.workspaces[0].cwd, tmp);
+  assert.equal(snap.agents[0].summary, "Fixing login bug");
+  assert.equal(snap.agents[0].branch, null);
+  assert.equal(snap.agents[0].revision, 7);
 });
 
 test("pairing payload v2 includes companion port and token", () => {

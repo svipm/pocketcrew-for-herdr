@@ -75,6 +75,19 @@ export class PocketCrewHostServer {
     });
   }
 
+  _effectiveAllowedRoots() {
+    const roots = new Set(Array.isArray(this.config.allowedRoots) ? this.config.allowedRoots : []);
+    if (this.lastSnapshot) {
+      for (const ws of this.lastSnapshot.workspaces || []) {
+        if (ws.cwd) roots.add(ws.cwd);
+      }
+      for (const ag of this.lastSnapshot.agents || []) {
+        if (ag.cwd) roots.add(ag.cwd);
+      }
+    }
+    return [...roots];
+  }
+
   _extractToken(req, url) {
     const auth = req.headers.authorization || "";
     if (auth.toLowerCase().startsWith("bearer ")) {
@@ -209,7 +222,7 @@ export class PocketCrewHostServer {
 
     if (method === "GET" && pathname === "/v1/fs/list") {
       const requested = url.searchParams.get("path") || "";
-      const listing = listDirectories(requested, this.config.allowedRoots);
+      const listing = listDirectories(requested, this._effectiveAllowedRoots());
       sendJSON(res, 200, listing);
       return;
     }
@@ -220,7 +233,7 @@ export class PocketCrewHostServer {
         sendJSON(res, 400, { error: "Missing path parameter", code: "MISSING_PATH" });
         return;
       }
-      const status = await getGitStatusAndDiff(requested, this.config.allowedRoots);
+      const status = await getGitStatusAndDiff(requested, this._effectiveAllowedRoots());
       sendJSON(res, 200, status);
       return;
     }

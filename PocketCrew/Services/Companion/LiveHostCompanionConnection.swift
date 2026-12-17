@@ -62,6 +62,7 @@ final class LiveHostCompanionConnection: LiveAgentConnection {
     private var webSocketTask: URLSessionWebSocketTask?
     private var receiveTask: Task<Void, Never>?
     private var subscribedPaneID: String?
+    private var isClosed = false
 
     var displayName: String { "\(profile.name) · 实时伴侣" }
     var isLive: Bool { true }
@@ -272,7 +273,8 @@ final class LiveHostCompanionConnection: LiveAgentConnection {
         onSnapshot: @escaping @MainActor (HostCompanionSnapshot) -> Void,
         onPaneOutput: @escaping @MainActor (String, String) -> Void,
         onStateChanged: @escaping @MainActor (HostAgentStateEvent) -> Void,
-        onWarning: @escaping @MainActor (String) -> Void
+        onWarning: @escaping @MainActor (String) -> Void,
+        onConnectionStateChanged: @escaping @MainActor (Bool) -> Void
     ) {
         stopRealtimeStream()
         guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { return }
@@ -281,67 +283,90 @@ final class LiveHostCompanionConnection: LiveAgentConnection {
         components.queryItems = [URLQueryItem(name: "token", value: token)]
         guard let wsURL = components.url else { return }
 
-        var req = URLRequest(url: wsURL)
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        let task = session.webSocketTask(with: req)
-        webSocketTask = task
-        task.resume()
-        isRealtimeStreamActive = true
-
         receiveTask = Task { [weak self] in
+            var backoffSeconds: UInt64 = 1
             while !Task.isCancelled {
-                guard let self, let ws = self.webSocketTask else { break }
-                do {
-                    let message = try await ws.receive()
-                    let text: String
-                    switch message {
-                    case .string(let s): text = s
-                    case .data(let d): text = String(data: d, encoding: .utf8) ?? ""
-                    @unknown default: continue
-                    }
-                    guard let data = text.data(using: .utf8),
-                          let decoded = try? JSONDecoder().decode(HostCompanionWSMessage.self, from: data) else {
-                        continue
-                    }
-
-                    switch decoded.type {
-                    case "hello":
-                        if let subscribed = self.subscribedPaneID {
-                            await self.subscribeToPane(subscribed)
-                        }
-                    case "snapshot":
-                        if let snap = decoded.snapshot {
-                            self.knownWorkspaces = snap.toHerdrWorkspaces()
-                            onSnapshot(snap)
-                        }
-                    case "pane_output":
-                        if let paneId = decoded.paneId, let outText = decoded.text {
-                            onPaneOutput(paneId, outText)
-                        }
-                    case "agent_state_changed":
-                        if let paneId = decoded.paneId,
-                           let name = decoded.name,
-                           let from = decoded.from,
-                           let to = decoded.to {
-                            onStateChanged(HostAgentStateEvent(
-                                paneId: paneId,
-                                name: name,
-                                from: from,
-                                to: to,
-                                summary: decoded.summary
-                            ))
-                        }
-                    case "sync_warning":
-                        if let msg = decoded.message {
-                            onWarning(msg)
-                        }
-                    default:
-                        break
-                    }
-                } catch {
+                guard let self, !self.isClosed else { break }
+                guard await self.sshManager.isActive else {
                     self.isRealtimeStreamActive = false
+                    onConnectionStateChanged(false)
                     break
                 }
+
+                var req = URLRequest(url: wsURL)
+                req.setValue("Bearer \(self.token)", forHTTPHeaderField: "Authorization")
+                let task = self.session.webSocketTask(with: req)
+                self.webSocketTask = task
+                task.resume()
+
+                while !Task.isCancelled && !self.isClosed {
+                    do {
+                        let message = try await task.receive()
+                        let text: String
+                        switch message {
+                        case .string(let s): text = s
+                        case .data(let d): text = String(data: d, encoding: .utf8) ?? ""
+                        @unknown default: continue
+                        }
+                        guard let data = text.data(using: .utf8),
+                              let decoded = try? JSONDecoder().decode(HostCompanionWSMessage.self, from: data) else {
+                            continue
+                        }
+
+                        switch decoded.type {
+                        case "hello":
+                            backoffSeconds = 1
+                            self.isRealtimeStreamActive = true
+                            onConnectionStateChanged(true)
+                            if let subscribed = self.subscribedPaneID {
+                                await self.subscribeToPane(subscribed)
+                            }
+                        case "snapshot":
+                            if let snap = decoded.snapshot {
+                                self.knownWorkspaces = snap.toHerdrWorkspaces()
+                                onSnapshot(snap)
+                            }
+                        case "pane_output":
+                            if let paneId = decoded.paneId, let outText = decoded.text {
+                                onPaneOutput(paneId, outText)
+                            }
+                        case "agent_state_changed":
+                            if let paneId = decoded.paneId,
+                               let name = decoded.name,
+                               let from = decoded.from,
+                               let to = decoded.to {
+                                onStateChanged(HostAgentStateEvent(
+                                    paneId: paneId,
+                                    name: name,
+                                    from: from,
+                                    to: to,
+                                    summary: decoded.summary
+                                ))
+                            }
+                        case "sync_warning":
+                            if let msg = decoded.message {
+                                onWarning(msg)
+                            }
+                        default:
+                            break
+                        }
+                    } catch {
+                        break
+                    }
+                }
+
+                task.cancel(with: .goingAway, reason: nil)
+                if self.webSocketTask === task {
+                    self.webSocketTask = nil
+                }
+                self.isRealtimeStreamActive = false
+                onConnectionStateChanged(false)
+
+                guard !Task.isCancelled, !self.isClosed, await self.sshManager.isActive else {
+                    break
+                }
+                try? await Task.sleep(for: .seconds(backoffSeconds))
+                backoffSeconds = min(backoffSeconds * 2, 6)
             }
         }
     }
@@ -405,6 +430,7 @@ final class LiveHostCompanionConnection: LiveAgentConnection {
     }
 
     func close() async {
+        isClosed = true
         stopRealtimeStream()
         session.invalidateAndCancel()
         await tunnel.close()

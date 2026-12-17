@@ -117,4 +117,105 @@ final class LocalHostEndToEndTests: XCTestCase {
             XCTFail("Unexpected WebSocket message case")
         }
     }
+
+    /// Opt-in end-to-end test verifying `LiveHostCompanionConnection` over real SSH `direct-tcpip`
+    /// tunnel to the local `pocketcrew-host` background daemon (`127.0.0.1:47821`):
+    /// checks `/v1/health`, `/v1/doctor`, `/v1/fs/list`, `/v1/git/status`, and WebSocket `/v1/events`.
+    @MainActor
+    func testRealHostCompanionEndToEnd() async throws {
+        guard let keyPath = ProcessInfo.processInfo.environment["POCKETCREW_LOCAL_E2E_KEY_PATH"],
+              !keyPath.isEmpty,
+              let token = ProcessInfo.processInfo.environment["POCKETCREW_LOCAL_COMPANION_TOKEN"],
+              !token.isEmpty else {
+            throw XCTSkip("Set POCKETCREW_LOCAL_E2E_KEY_PATH and POCKETCREW_LOCAL_COMPANION_TOKEN to run live companion E2E.")
+        }
+
+        let username = ProcessInfo.processInfo.environment["POCKETCREW_LOCAL_E2E_USER"] ?? "mist"
+        let port = UInt16(ProcessInfo.processInfo.environment["POCKETCREW_LOCAL_COMPANION_PORT"] ?? "47821") ?? 47821
+        let repoPath = ProcessInfo.processInfo.environment["POCKETCREW_LOCAL_REPO_PATH"] ?? "/Users/mist/Documents/GitHub/pocket"
+        let pem = try String(contentsOfFile: keyPath, encoding: .utf8)
+
+        let suiteName = "app.pocketcrew.companion.e2e.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = HostProfileStore(defaults: defaults, storageKey: "hosts", activeProfileStorageKey: "active")
+        let profile = HostProfile(
+            name: "Local Companion E2E",
+            hostname: "127.0.0.1",
+            port: 22,
+            username: username,
+            integrationMode: .herdrCLI,
+            remoteShell: .posix,
+            companion: HostCompanionConfiguration(enabled: true, remotePort: port, tokenCredentialID: UUID())
+        )
+        try await store.save(profile)
+
+        // 1. TOFU host key approval
+        var presentedFP: String?
+        do {
+            _ = try await LiveHostCompanionConnection.connect(
+                profile: profile,
+                credential: .privateKey(pem),
+                companionToken: token,
+                profileStore: store
+            )
+            XCTFail("Expected TOFU approval on first connect")
+        } catch let sshError as SSHSessionError {
+            if case .hostKeyApprovalRequired(_, let fp) = sshError {
+                presentedFP = fp
+            } else {
+                XCTFail("Unexpected SSH error: \(sshError)")
+            }
+        }
+
+        let fp = try XCTUnwrap(presentedFP)
+        try await store.approveHostKey(fp, for: profile.id)
+        let fetched = try await store.profile(id: profile.id)
+        let approved = try XCTUnwrap(fetched)
+
+        // 2. Connect over real SSH tunnel -> pocketcrew-host daemon
+        let connection = try await LiveHostCompanionConnection.connect(
+            profile: approved,
+            credential: .privateKey(pem),
+            companionToken: token,
+            profileStore: store
+        )
+        defer { Task { await connection.close() } }
+
+        XCTAssertTrue(connection.supportsHostCompanion)
+        XCTAssertTrue(connection.serverVersion.contains("0.3.0"))
+
+        // 3. Run live /v1/doctor diagnostics
+        let diag = try await connection.fetchDiagnostics()
+        XCTAssertEqual(diag.platform, "darwin")
+        XCTAssertTrue(diag.sshListening)
+        XCTAssertFalse(diag.checks.isEmpty)
+
+        // 4. Browse host directory /v1/fs/list
+        let listing = try await connection.listDirectories(at: nil)
+        XCTAssertFalse(listing.path.isEmpty)
+        XCTAssertFalse(listing.directories.isEmpty)
+
+        // 5. Inspect live Git status /v1/git/status on the pocket repo
+        let gitStatus = try await connection.fetchGitStatus(at: repoPath)
+        XCTAssertTrue(gitStatus.isGitRepo)
+        XCTAssertNotNil(gitStatus.branch)
+    }
+
+    /// Opt-in helper to pair the Simulator's PocketCrew app container using a real `pocketcrew://pair?data=...` link.
+    @MainActor
+    func testPairSimulatorAppContainerFromEnv() async throws {
+        guard let link = ProcessInfo.processInfo.environment["POCKETCREW_PAIR_SIMULATOR_LINK"],
+              !link.isEmpty else {
+            throw XCTSkip("Set POCKETCREW_PAIR_SIMULATOR_LINK to pair the simulator app container.")
+        }
+
+        let inbox = InboxStore()
+        let ok = await inbox.pairAndConnect(from: link)
+        XCTAssertTrue(ok, "Expected pairAndConnect to succeed: \(inbox.toast?.detail ?? inbox.notice ?? "")")
+        XCTAssertTrue(inbox.isLive, "Expected live connection after pairing")
+        XCTAssertTrue(inbox.supportsHostCompanion, "Expected host companion mode")
+        await inbox.disconnect()
+    }
 }

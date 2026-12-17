@@ -132,7 +132,7 @@ export class HerdrBridge {
 
   async getSnapshot() {
     const { stdout } = await this.exec(["api", "snapshot"], 12000);
-    return normalizeHerdrSnapshot(JSON.parse(stdout));
+    return normalizeHerdrSnapshot(parseJSONOutput(stdout));
   }
 
   async readAgentOutput(paneId, { lines = 200, format = "ansi", source = "recent-unwrapped" } = {}) {
@@ -224,6 +224,7 @@ export class HerdrBridge {
       err.statusCode = 400;
       throw err;
     }
+    const cliKind = normalizedKind === "antigravity" ? "agy" : normalizedKind;
 
     const createArgs = workspaceId
       ? ["tab", "create", "--workspace", String(workspaceId), "--no-focus"]
@@ -233,19 +234,19 @@ export class HerdrBridge {
     }
 
     const { stdout: createStdout } = await this.exec(createArgs, 20000);
-    const createdPaneId = extractPaneId(JSON.parse(createStdout));
+    const createdPaneId = extractPaneId(parseJSONOutput(createStdout));
     if (!createdPaneId) {
       throw new Error("Herdr did not return a pane_id when creating tab/workspace");
     }
 
     const { stdout: startStdout } = await this.exec(
-      ["agent", "start", trimmedName, "--kind", normalizedKind, "--pane", createdPaneId, "--timeout", "30000"],
+      ["agent", "start", trimmedName, "--kind", cliKind, "--pane", createdPaneId, "--timeout", "30000"],
       40000
     );
 
     let startedPaneId = createdPaneId;
     try {
-      const parsedStart = JSON.parse(startStdout);
+      const parsedStart = parseJSONOutput(startStdout);
       startedPaneId = extractPaneId(parsedStart) || createdPaneId;
     } catch {
       // Fallback to createdPaneId
@@ -259,8 +260,22 @@ export class HerdrBridge {
       ok: true,
       paneId: startedPaneId,
       name: trimmedName,
-      kind: normalizedKind,
+      kind: cliKind,
     };
+  }
+}
+
+function parseJSONOutput(raw) {
+  const trimmed = String(raw || "").trim();
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    const start = trimmed.indexOf("{");
+    const end = trimmed.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      return JSON.parse(trimmed.slice(start, end + 1));
+    }
+    throw new Error("Invalid JSON output from Herdr CLI");
   }
 }
 
@@ -294,17 +309,116 @@ function extractPaneId(payload) {
   return null;
 }
 
+function readGitBranchFast(dirPath) {
+  if (!dirPath || typeof dirPath !== "string") return null;
+  let current = dirPath;
+  for (let depth = 0; depth < 6; depth++) {
+    const dotGit = path.join(current, ".git");
+    try {
+      if (fs.existsSync(dotGit)) {
+        let headPath = path.join(dotGit, "HEAD");
+        const stat = fs.statSync(dotGit);
+        if (stat.isFile()) {
+          // Git worktree or submodule pointer: "gitdir: ..."
+          const pointer = fs.readFileSync(dotGit, "utf8").trim();
+          const match = pointer.match(/^gitdir:\s*(.+)$/i);
+          if (match) {
+            const gitDir = path.resolve(current, match[1].trim());
+            headPath = path.join(gitDir, "HEAD");
+          }
+        }
+        if (fs.existsSync(headPath)) {
+          const head = fs.readFileSync(headPath, "utf8").trim();
+          if (head.startsWith("ref: refs/heads/")) {
+            return head.slice("ref: refs/heads/".length);
+          }
+          if (head.length >= 7) {
+            return head.slice(0, 7);
+          }
+        }
+        return null;
+      }
+    } catch {
+      return null;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return null;
+}
+
 export function normalizeHerdrSnapshot(raw) {
   const root = raw?.result?.snapshot || raw?.snapshot || raw?.result || raw || {};
   const version = root.version || raw?.result?.version || raw?.version || "unknown";
   const workspacesRaw = Array.isArray(root.workspaces) ? root.workspaces : [];
   const agentsRaw = Array.isArray(root.agents) ? root.agents : [];
+  const topTabsRaw = Array.isArray(root.tabs) ? root.tabs : [];
+  const topPanesRaw = Array.isArray(root.panes) ? root.panes : [];
+
+  const tabMeta = new Map();
+  for (const tab of topTabsRaw) {
+    const tid = String(tab.tab_id ?? tab.id ?? "");
+    if (!tid) continue;
+    tabMeta.set(tid, {
+      workspaceId: String(tab.workspace_id ?? ""),
+      label: tab.label || tab.title || null,
+      number: tab.number ?? null,
+    });
+  }
+
+  // Collect pane metadata from both Herdr 0.9.5 top-level `panes` AND nested `workspaces[].tabs[].panes[]`
+  const paneMeta = new Map();
+  const workspaceCwdHint = new Map();
+
+  for (const pane of topPanesRaw) {
+    const pid = String(pane.pane_id ?? pane.id ?? "");
+    if (!pid) continue;
+    const wsId = String(pane.workspace_id ?? "");
+    const tid = String(pane.tab_id ?? "");
+    const cwd = pane.foreground_cwd || pane.cwd || null;
+    if (wsId && cwd && !workspaceCwdHint.has(wsId)) {
+      workspaceCwdHint.set(wsId, cwd);
+    }
+    paneMeta.set(pid, {
+      workspaceId: wsId,
+      tabId: tid,
+      tabTitle: tabMeta.get(tid)?.label || null,
+      cwd,
+      title: pane.terminal_title_stripped || pane.terminal_title || pane.title || tabMeta.get(tid)?.label || null,
+      branch: pane.git_branch || null,
+    });
+  }
+
+  for (const ws of workspacesRaw) {
+    const wsId = String(ws.workspace_id ?? ws.id ?? "");
+    const tabs = Array.isArray(ws.tabs) ? ws.tabs : [];
+    for (const tab of tabs) {
+      const panes = Array.isArray(tab.panes) ? tab.panes : [];
+      for (const pane of panes) {
+        const pid = String(pane.pane_id ?? pane.id ?? "");
+        if (!pid) continue;
+        const cwd = pane.foreground_cwd || pane.cwd || tab.cwd || ws.cwd || null;
+        if (wsId && cwd && !workspaceCwdHint.has(wsId)) {
+          workspaceCwdHint.set(wsId, cwd);
+        }
+        paneMeta.set(pid, {
+          workspaceId: wsId,
+          tabId: String(tab.tab_id ?? tab.id ?? ""),
+          tabTitle: tab.title || tab.label || null,
+          cwd,
+          title: pane.terminal_title_stripped || pane.title || tab.title || tab.label || null,
+          branch: pane.git_branch || ws.git_branch || null,
+        });
+      }
+    }
+  }
 
   const workspaceMap = new Map();
   const workspaces = workspacesRaw.map((ws) => {
     const id = String(ws.workspace_id ?? ws.id ?? "");
     const title = ws.title || ws.name || ws.label || id;
-    const cwd = ws.cwd || ws.root_dir || null;
+    const cwd = ws.cwd || ws.root_dir || workspaceCwdHint.get(id) || null;
     const normalized = {
       workspaceId: id,
       title,
@@ -315,28 +429,6 @@ export function normalizeHerdrSnapshot(raw) {
     return normalized;
   });
 
-  // Also collect pane metadata from nested workspace -> tabs -> panes when available.
-  const paneMeta = new Map();
-  for (const ws of workspacesRaw) {
-    const wsId = String(ws.workspace_id ?? ws.id ?? "");
-    const tabs = Array.isArray(ws.tabs) ? ws.tabs : [];
-    for (const tab of tabs) {
-      const panes = Array.isArray(tab.panes) ? tab.panes : [];
-      for (const pane of panes) {
-        const pid = String(pane.pane_id ?? pane.id ?? "");
-        if (!pid) continue;
-        paneMeta.set(pid, {
-          workspaceId: wsId,
-          tabId: String(tab.tab_id ?? tab.id ?? ""),
-          tabTitle: tab.title || null,
-          cwd: pane.cwd || tab.cwd || ws.cwd || null,
-          title: pane.title || tab.title || null,
-          branch: pane.git_branch || ws.git_branch || null,
-        });
-      }
-    }
-  }
-
   const agents = agentsRaw.map((ag) => {
     const paneId = String(ag.pane_id ?? ag.paneId ?? ag.id ?? "");
     const meta = paneMeta.get(paneId) || {};
@@ -345,14 +437,16 @@ export function normalizeHerdrSnapshot(raw) {
     const cwd = ag.foreground_cwd || ag.cwd || meta.cwd || ws?.cwd || null;
     const state = String(ag.agent_status ?? ag.state ?? ag.status ?? ag.program_state ?? "unknown");
     const kind = String(ag.display_agent ?? ag.agent ?? ag.kind ?? ag.program ?? "agent");
-    const name = String(ag.name ?? ag.title ?? ag.terminal_title_stripped ?? meta.title ?? paneId);
+    const name = String(ag.name ?? ag.title ?? meta.title ?? paneId);
+    const terminalTitle = String(ag.terminal_title_stripped || ag.terminal_title || "").trim();
     const repository = ag.repository || (cwd ? path.basename(cwd) : ws?.title || "Workspace");
-    const branch = ag.branch || ag.git_branch || meta.branch || "main";
+    const detectedBranch = ag.branch || ag.git_branch || meta.branch || readGitBranchFast(cwd);
     const summary =
       ag.summary ||
       ag.detail ||
       ag.last_message ||
       ag.reason ||
+      (terminalTitle && terminalTitle !== name ? terminalTitle : null) ||
       `${kind} · ${state}`;
 
     return {
@@ -367,8 +461,9 @@ export function normalizeHerdrSnapshot(raw) {
       workspaceLabel: ws?.title || null,
       cwd,
       repository,
-      branch,
-      updatedAt: ag.updated_at || ag.updatedAt || new Date().toISOString(),
+      branch: detectedBranch || null,
+      revision: ag.revision ?? ag.state_change_seq ?? null,
+      updatedAt: ag.updated_at || ag.updatedAt || null,
     };
   });
 

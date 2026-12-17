@@ -22,8 +22,7 @@ struct QRCodeScannerSheet: View {
                     } else {
                         QRCodeCameraPreview(
                             onCodeScanned: { code in
-                                let feedback = UINotificationFeedbackGenerator()
-                                feedback.notificationOccurred(.success)
+                                PocketHaptics.notify(.success)
                                 dismiss()
                                 onScanned(code)
                             },
@@ -59,6 +58,12 @@ struct QRCodeScannerSheet: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("取消") { dismiss() }
                         .foregroundStyle(.white)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("粘贴配对") {
+                        pasteFromClipboard()
+                    }
+                    .foregroundStyle(.white)
                 }
             }
         }
@@ -96,10 +101,24 @@ struct QRCodeScannerSheet: View {
                 .foregroundStyle(.white.opacity(0.75))
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 24)
-            Button("关闭") { dismiss() }
+            HStack(spacing: 12) {
+                Button("粘贴剪贴板配对") {
+                    pasteFromClipboard()
+                }
                 .buttonStyle(.borderedProminent)
                 .tint(PocketPalette.accent)
+
+                Button("关闭") { dismiss() }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+            }
         }
+    }
+
+    private func pasteFromClipboard() {
+        let raw = UIPasteboard.general.string ?? ""
+        dismiss()
+        onScanned(raw)
     }
 }
 

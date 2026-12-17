@@ -87,7 +87,8 @@ protocol LiveAgentConnection: AgentConnection {
         onSnapshot: @escaping @MainActor (HostCompanionSnapshot) -> Void,
         onPaneOutput: @escaping @MainActor (String, String) -> Void,
         onStateChanged: @escaping @MainActor (HostAgentStateEvent) -> Void,
-        onWarning: @escaping @MainActor (String) -> Void
+        onWarning: @escaping @MainActor (String) -> Void,
+        onConnectionStateChanged: @escaping @MainActor (Bool) -> Void
     )
     func openRemoteScreen(vncPassword: String?) async throws -> RemoteScreenSession
     func close() async
@@ -152,7 +153,8 @@ extension LiveAgentConnection {
         onSnapshot: @escaping @MainActor (HostCompanionSnapshot) -> Void,
         onPaneOutput: @escaping @MainActor (String, String) -> Void,
         onStateChanged: @escaping @MainActor (HostAgentStateEvent) -> Void,
-        onWarning: @escaping @MainActor (String) -> Void
+        onWarning: @escaping @MainActor (String) -> Void,
+        onConnectionStateChanged: @escaping @MainActor (Bool) -> Void
     ) {}
 }
 

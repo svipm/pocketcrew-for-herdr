@@ -15,21 +15,35 @@ export function expandHome(inputPath) {
   return path.resolve(raw);
 }
 
-export function isPathWithinRoots(targetPath, allowedRoots = [os.homedir()]) {
-  const resolvedTarget = path.resolve(targetPath);
+function normalizeForCompare(p) {
+  const resolved = path.resolve(p);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+export function findMatchingRoot(targetPath, allowedRoots = [os.homedir()]) {
+  const targetCmp = normalizeForCompare(targetPath);
   const roots = (allowedRoots && allowedRoots.length > 0 ? allowedRoots : [os.homedir()]).map((r) =>
     path.resolve(expandHome(r))
   );
-  return roots.some((root) => {
-    if (resolvedTarget === root) return true;
-    const rel = path.relative(root, resolvedTarget);
-    return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
-  });
+  for (const root of roots) {
+    const rootCmp = normalizeForCompare(root);
+    if (targetCmp === rootCmp) return root;
+    const rel = path.relative(rootCmp, targetCmp);
+    if (rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+      return root;
+    }
+  }
+  return null;
+}
+
+export function isPathWithinRoots(targetPath, allowedRoots = [os.homedir()]) {
+  return findMatchingRoot(targetPath, allowedRoots) !== null;
 }
 
 export function listDirectories(requestedPath, allowedRoots = [os.homedir()]) {
   const target = requestedPath ? expandHome(requestedPath) : os.homedir();
-  if (!isPathWithinRoots(target, allowedRoots)) {
+  const matchedRoot = findMatchingRoot(target, allowedRoots);
+  if (!matchedRoot) {
     const err = new Error("Requested path is outside allowed host directories");
     err.statusCode = 403;
     throw err;
@@ -65,6 +79,7 @@ export function listDirectories(requestedPath, allowedRoots = [os.homedir()]) {
 
   return {
     path: target,
+    rootPath: matchedRoot,
     parent: canGoUp ? parent : null,
     isGitRepo: fs.existsSync(path.join(target, ".git")),
     directories: directories.slice(0, 200),

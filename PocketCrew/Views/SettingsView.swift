@@ -57,7 +57,10 @@ struct SettingsView: View {
                         set: { enable in
                             if enable {
                                 Task {
-                                    let ok = await settings.authenticate(reason: "开启 \(settings.biometryDisplayName) 锁定保护 SSH 凭据")
+                                    let ok = await settings.authenticate(
+                                        reason: "开启 \(settings.biometryDisplayName) 锁定保护 SSH 凭据",
+                                        forcePrompt: true
+                                    )
                                     if ok {
                                         settings.appLockEnabled = true
                                         inbox.showToast("已开启 \(settings.biometryDisplayName) 安全锁", style: .success)

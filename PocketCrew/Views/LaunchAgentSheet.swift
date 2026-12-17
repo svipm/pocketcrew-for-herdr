@@ -12,8 +12,10 @@ struct LaunchAgentSheet: View {
     @State private var nameEditedManually = false
     @State private var selectedWorkspaceID: String = ""
     @State private var cwd = ""
+    @State private var cwdEditedManually = false
     @State private var initialPrompt = ""
     @State private var showingDirectoryPicker = false
+    @State private var launchError: String?
 
     private var trimmedName: String {
         name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -70,6 +72,13 @@ struct LaunchAgentSheet: View {
                         }
                     }
                     .foregroundStyle(PocketPalette.ink)
+                    .onChange(of: selectedWorkspaceID) { _, newWS in
+                        if !cwdEditedManually,
+                           let ws = inbox.workspaces.first(where: { $0.workspaceID == newWS }),
+                           let wsCwd = ws.cwd, !wsCwd.isEmpty {
+                            cwd = wsCwd
+                        }
+                    }
 
                     HStack(spacing: 8) {
                         TextField("工作目录（可选，如 ~/Projects）", text: $cwd)
@@ -77,6 +86,12 @@ struct LaunchAgentSheet: View {
                             .foregroundStyle(PocketPalette.ink)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
+                            .onChange(of: cwd) { _, newValue in
+                                let wsCwd = inbox.workspaces.first(where: { $0.workspaceID == selectedWorkspaceID })?.cwd
+                                if newValue != wsCwd {
+                                    cwdEditedManually = !newValue.isEmpty
+                                }
+                            }
 
                         if inbox.supportsHostCompanion {
                             Button {
@@ -111,6 +126,15 @@ struct LaunchAgentSheet: View {
                         .foregroundStyle(PocketPalette.muted)
                 }
                 .listRowBackground(PocketPalette.card)
+
+                if let launchError {
+                    Section {
+                        Label(launchError, systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(PocketPalette.danger)
+                    }
+                    .listRowBackground(PocketPalette.card)
+                }
 
                 Section {
                     Button {
@@ -153,6 +177,7 @@ struct LaunchAgentSheet: View {
                     initialPath: trimmedCwd
                 ) { chosenPath in
                     cwd = chosenPath
+                    cwdEditedManually = true
                 }
                 .environmentObject(inbox)
                 .presentationDetents([.medium, .large])
@@ -162,6 +187,9 @@ struct LaunchAgentSheet: View {
                 if selectedWorkspaceID.isEmpty,
                    let focused = inbox.workspaces.first(where: { $0.focused == true }) ?? inbox.workspaces.first {
                     selectedWorkspaceID = focused.workspaceID
+                    if cwd.isEmpty, let wsCwd = focused.cwd, !wsCwd.isEmpty {
+                        cwd = wsCwd
+                    }
                 }
             }
         }
@@ -182,11 +210,17 @@ struct LaunchAgentSheet: View {
             cwd: trimmedCwd,
             initialPrompt: trimmedPrompt.isEmpty ? nil : trimmedPrompt
         )
+        launchError = nil
         Task {
-            let launchedSessionID = await inbox.launchAgent(request)
-            dismiss()
-            if launchedSessionID != nil {
-                onLaunched(launchedSessionID)
+            let outcome = await inbox.launchAgent(request)
+            switch outcome {
+            case .launched(let launchedSessionID):
+                dismiss()
+                if launchedSessionID != nil {
+                    onLaunched(launchedSessionID)
+                }
+            case .failed(let message):
+                launchError = message
             }
         }
     }

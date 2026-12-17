@@ -52,6 +52,11 @@ struct RootTabView: View {
             Text(inbox.notice ?? "")
         }
         .task {
+            #if DEBUG
+            let args = ProcessInfo.processInfo.arguments
+            if args.contains("--debug-tab-hosts") { selectedTab = .hosts }
+            else if args.contains("--debug-tab-settings") { selectedTab = .settings }
+            #endif
             await inbox.loadSavedProfiles(autoConnectIfPossible: true)
         }
         .task(id: scenePhase) {

@@ -75,9 +75,12 @@ struct HostsTabView: View {
                                     }
                                 }
                             } label: {
-                                Label("电脑 → 手机", systemImage: "arrow.down.doc")
-                                    .font(.subheadline.weight(.medium))
-                                    .frame(maxWidth: .infinity)
+                                HStack(spacing: 6) {
+                                    Image(systemName: "arrow.down.doc")
+                                    Text("电脑 → 手机")
+                                }
+                                .font(.subheadline.weight(.medium))
+                                .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.bordered)
                             .tint(PocketPalette.accent)
@@ -90,9 +93,12 @@ struct HostsTabView: View {
                                 }
                                 Task { await inbox.pushHostClipboard(local) }
                             } label: {
-                                Label("手机 → 电脑", systemImage: "arrow.up.doc")
-                                    .font(.subheadline.weight(.medium))
-                                    .frame(maxWidth: .infinity)
+                                HStack(spacing: 6) {
+                                    Image(systemName: "arrow.up.doc")
+                                    Text("手机 → 电脑")
+                                }
+                                .font(.subheadline.weight(.medium))
+                                .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.bordered)
                             .tint(PocketPalette.accent)
@@ -107,9 +113,12 @@ struct HostsTabView: View {
                         Button {
                             showingQRScanner = true
                         } label: {
-                            Label("扫码一键配对", systemImage: "qrcode.viewfinder")
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity)
+                            HStack(spacing: 6) {
+                                Image(systemName: "qrcode.viewfinder")
+                                Text("扫码一键配对")
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(PocketPalette.accent)
@@ -122,9 +131,12 @@ struct HostsTabView: View {
                                 }
                             }
                         } label: {
-                            Label("粘贴剪贴板", systemImage: "doc.on.clipboard")
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity)
+                            HStack(spacing: 6) {
+                                Image(systemName: "doc.on.clipboard")
+                                Text("粘贴剪贴板")
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered)
                         .tint(PocketPalette.accent)
@@ -236,9 +248,12 @@ struct HostsTabView: View {
                         Button {
                             Task { await inbox.openRemoteScreen() }
                         } label: {
-                            Label("远程屏幕", systemImage: "display")
-                                .font(.caption.weight(.semibold))
-                                .frame(maxWidth: .infinity)
+                            HStack(spacing: 5) {
+                                Image(systemName: "display")
+                                Text("远程屏幕")
+                            }
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(PocketPalette.accent)
@@ -247,8 +262,11 @@ struct HostsTabView: View {
                     Button {
                         Task { await inbox.reconnectActiveHost() }
                     } label: {
-                        Label("重连", systemImage: "arrow.clockwise")
-                            .font(.caption.weight(.semibold))
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.clockwise")
+                            Text("重连")
+                        }
+                        .font(.caption.weight(.semibold))
                     }
                     .buttonStyle(.bordered)
 
@@ -266,9 +284,12 @@ struct HostsTabView: View {
                             if inbox.isLive { onOpenSessions() }
                         }
                     } label: {
-                        Label("立即连接", systemImage: "bolt.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
+                        HStack(spacing: 6) {
+                            Image(systemName: "bolt.fill")
+                            Text("立即连接")
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(PocketPalette.accent)
@@ -281,43 +302,59 @@ struct HostsTabView: View {
     private func savedHostRow(_ profile: HostProfile) -> some View {
         let isActive = inbox.activeProfile?.id == profile.id && inbox.isLive
         return HStack(spacing: 12) {
-            Image(systemName: profile.remoteShell == .powerShell ? "pc" : "laptopcomputer")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(isActive ? PocketPalette.accent : PocketPalette.muted)
-                .frame(width: 34, height: 34)
-                .background(
-                    (isActive ? PocketPalette.accent : PocketPalette.muted).opacity(0.11),
-                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                )
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(profile.name)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(PocketPalette.ink)
-                    if profile.companion.enabled {
-                        Text("伴侣")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(PocketPalette.accent)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(PocketPalette.accent.opacity(0.12), in: Capsule())
-                    }
-                    if isActive {
-                        Text("当前")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(PocketPalette.success)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(PocketPalette.success.opacity(0.14), in: Capsule())
+            Button {
+                PocketHaptics.impact(.light)
+                if isActive {
+                    onOpenSessions()
+                } else {
+                    Task {
+                        await inbox.connect(to: profile)
+                        if inbox.isLive { onOpenSessions() }
                     }
                 }
-                Text("\(profile.username)@\(profile.hostname):\(profile.port)")
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(PocketPalette.muted)
-            }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: profile.remoteShell == .powerShell ? "pc" : "laptopcomputer")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(isActive ? PocketPalette.accent : PocketPalette.muted)
+                        .frame(width: 34, height: 34)
+                        .background(
+                            (isActive ? PocketPalette.accent : PocketPalette.muted).opacity(0.11),
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        )
 
-            Spacer()
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(profile.name)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(PocketPalette.ink)
+                            if profile.companion.enabled {
+                                Text("伴侣")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(PocketPalette.accent)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(PocketPalette.accent.opacity(0.12), in: Capsule())
+                            }
+                            if isActive {
+                                Text("当前")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(PocketPalette.success)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(PocketPalette.success.opacity(0.14), in: Capsule())
+                            }
+                        }
+                        Text("\(profile.username)@\(profile.hostname):\(profile.port)")
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(PocketPalette.muted)
+                    }
+
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
 
             Menu {
                 Button {
@@ -352,16 +389,11 @@ struct HostsTabView: View {
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")
-                    .font(.system(size: 18))
+                    .font(.system(size: 19))
                     .foregroundStyle(PocketPalette.muted)
+                    .frame(width: 32, height: 32)
             }
-        }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            Task {
-                await inbox.connect(to: profile)
-                if inbox.isLive { onOpenSessions() }
-            }
+            .buttonStyle(.plain)
         }
     }
 
