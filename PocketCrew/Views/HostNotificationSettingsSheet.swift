@@ -47,14 +47,16 @@ struct HostNotificationSettingsSheet: View {
                             Text("ntfy").tag(HostNotificationProvider.ntfy)
                         }
 
-                        TextField("Endpoint URL", text: $endpointURL)
+                        TextField(endpointPlaceholder, text: $endpointURL)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .keyboardType(.URL)
 
-                        TextField("Topic（可选）", text: $topic)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
+                        if provider == .ntfy {
+                            TextField("Topic（如 pocketcrew-alerts，可选）", text: $topic)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        }
 
                         SecureField(
                             hasBearerToken && bearerToken.isEmpty ? "已配置 Bearer Token（留空保持不变）" : "Bearer Token（可选）",
@@ -80,7 +82,7 @@ struct HostNotificationSettingsSheet: View {
                     }
 
                     Section("发送频率") {
-                        Stepper(value: $cooldownSeconds, in: 0...86_400, step: 5) {
+                        Stepper(value: $cooldownSeconds, in: 0...3_600, step: 5) {
                             HStack {
                                 Text("冷却时间")
                                 Spacer()
@@ -89,7 +91,7 @@ struct HostNotificationSettingsSheet: View {
                                     .monospacedDigit()
                             }
                         }
-                        Text("同一事件在冷却时间内只发送一次通知。")
+                        Text("同一事件在冷却时间内只发送一次通知（支持 0–3600 秒）。")
                             .font(.caption)
                             .foregroundStyle(PocketPalette.muted)
                     }
@@ -162,38 +164,52 @@ struct HostNotificationSettingsSheet: View {
             bearerToken = ""
             clearBearerToken = false
             events = Set(config.events)
-            cooldownSeconds = max(0, config.cooldownSeconds)
+            cooldownSeconds = min(max(0, config.cooldownSeconds), 3_600)
         } catch {
             loadError = "读取通知配置失败：\(error.localizedDescription)"
         }
         isLoading = false
     }
 
+    private var endpointPlaceholder: String {
+        switch provider {
+        case .webhook: return "https://hooks.example.com/notify"
+        case .bark: return "https://api.day.app/<你的设备 Key>"
+        case .ntfy: return "https://ntfy.sh"
+        }
+    }
+
     @MainActor
-    private func save() async {
+    private func save(showSuccessStatus: Bool = true) async -> Bool {
         isSaving = true
-        statusMessage = nil
+        if showSuccessStatus { statusMessage = nil }
         defer { isSaving = false }
         do {
             let update = HostNotificationConfigUpdate(
                 enabled: enabled,
                 provider: provider,
                 endpointUrl: endpointURL.trimmingCharacters(in: .whitespacesAndNewlines),
-                topic: topic.trimmingCharacters(in: .whitespacesAndNewlines),
+                topic: provider == .ntfy ? topic.trimmingCharacters(in: .whitespacesAndNewlines) : "",
                 bearerToken: bearerToken.isEmpty ? nil : bearerToken,
                 clearBearerToken: clearBearerToken,
                 events: eventOptions.map(\.0).filter { events.contains($0) },
-                cooldownSeconds: cooldownSeconds
+                cooldownSeconds: min(max(0, cooldownSeconds), 3_600)
             )
             let config = try await inbox.updateNotificationConfig(update)
             hasBearerToken = config.hasBearerToken
             bearerToken = ""
             clearBearerToken = false
-            statusIsError = false
-            statusMessage = "通知配置已保存"
+            if showSuccessStatus {
+                statusIsError = false
+                statusMessage = "通知配置已保存"
+                PocketHaptics.notify(.success)
+            }
+            return true
         } catch {
             statusIsError = true
             statusMessage = "保存失败：\(error.localizedDescription)"
+            PocketHaptics.notify(.error)
+            return false
         }
     }
 
@@ -202,6 +218,9 @@ struct HostNotificationSettingsSheet: View {
         isTesting = true
         statusMessage = nil
         defer { isTesting = false }
+        // Persist current form edits before sending the test notification so users don't test stale config.
+        let saved = await save(showSuccessStatus: false)
+        guard saved else { return }
         do {
             let result = try await inbox.sendNotificationTest(
                 title: "PocketCrew 测试通知",
@@ -209,9 +228,11 @@ struct HostNotificationSettingsSheet: View {
             )
             statusIsError = !result.ok
             statusMessage = result.ok ? "测试通知已发送（\(result.provider)）" : "测试通知失败：\(result.message)"
+            PocketHaptics.notify(result.ok ? .success : .error)
         } catch {
             statusIsError = true
             statusMessage = "发送失败：\(error.localizedDescription)"
+            PocketHaptics.notify(.error)
         }
     }
 }

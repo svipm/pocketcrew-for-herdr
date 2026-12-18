@@ -80,4 +80,20 @@ final class HostCompanionFilesTests: XCTestCase {
         XCTAssertEqual(query.first(where: { $0.name == "name" })?.value, "new file.txt")
         XCTAssertEqual(query.first(where: { $0.name == "overwrite" })?.value, "1")
     }
+
+    func testDetectImageExtensionIdentifiesCommonImageFormats() {
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D])
+        let gif = Data("GIF89a000000".utf8)
+        let webp = Data("RIFF0000WEBP".utf8)
+        let heic = Data([0x00, 0x00, 0x00, 0x18] + Array("ftypheic".utf8))
+        let jpeg = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01])
+        let tiny = Data([0x01, 0x02])
+
+        XCTAssertEqual(HostFileBrowserSheet.detectImageExtension(for: png), "png")
+        XCTAssertEqual(HostFileBrowserSheet.detectImageExtension(for: gif), "gif")
+        XCTAssertEqual(HostFileBrowserSheet.detectImageExtension(for: webp), "webp")
+        XCTAssertEqual(HostFileBrowserSheet.detectImageExtension(for: heic), "heic")
+        XCTAssertEqual(HostFileBrowserSheet.detectImageExtension(for: jpeg), "jpg")
+        XCTAssertEqual(HostFileBrowserSheet.detectImageExtension(for: tiny), "jpg")
+    }
 }

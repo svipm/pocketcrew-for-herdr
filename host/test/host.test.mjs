@@ -10,6 +10,7 @@ import test from "node:test";
 import { createDefaultConfig, loadOrCreateConfig } from "../src/config.mjs";
 import { getGitStatusAndDiff, isPathWithinRoots, listDirectories } from "../src/fs-git.mjs";
 import { HerdrBridge, normalizeHerdrSnapshot } from "../src/herdr.mjs";
+import { encodeRFC2047Header, mapAgentStateToNotificationEvent } from "../src/notifier.mjs";
 import { buildPairingPayload, encodePairingLink } from "../src/pairing.mjs";
 import { encodeQRMatrix, renderQRSVG, renderQRTerminal } from "../src/qr.mjs";
 import { PocketCrewHostServer } from "../src/server.mjs";
@@ -573,7 +574,24 @@ test("PocketCrewHostServer rejects malformed and oversized JSON requests with st
   }
 });
 
+test("notifier maps real Herdr states and RFC-2047 encodes Chinese ntfy titles", () => {
+  assert.equal(mapAgentStateToNotificationEvent("blocked"), "needs_approval");
+  assert.equal(mapAgentStateToNotificationEvent("waiting"), "needs_approval");
+  assert.equal(mapAgentStateToNotificationEvent("needs_input"), "needs_approval");
+  assert.equal(mapAgentStateToNotificationEvent("done"), "completed");
+  assert.equal(mapAgentStateToNotificationEvent("failed"), "error");
+  assert.equal(mapAgentStateToNotificationEvent("working"), null);
+
+  assert.equal(encodeRFC2047Header("PocketCrew"), "PocketCrew");
+  const encoded = encodeRFC2047Header("PocketCrew 测试通知");
+  assert.ok(encoded.startsWith("=?UTF-8?B?") && encoded.endsWith("?="));
+  assert.ok(/^[\x20-\x7e]+$/.test(encoded));
+  const decoded = Buffer.from(encoded.slice(10, -2), "base64").toString("utf8");
+  assert.equal(decoded, "PocketCrew 测试通知");
+});
+
 test("PocketCrewHostServer rejects unauthorized WebSocket upgrades and cleans clients on close", async () => {
+
   const tmp = makeTempDir();
   const { bridge } = makeMockHerdr();
   const cfg = createDefaultConfig({

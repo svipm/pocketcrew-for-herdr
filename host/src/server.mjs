@@ -13,7 +13,7 @@ import {
   writeUploadedFile,
   writeHostClipboard,
 } from "./fs-git.mjs";
-import { NotificationEngine, NOTIFICATION_EVENTS } from "./notifier.mjs";
+import { NotificationEngine, mapAgentStateToNotificationEvent } from "./notifier.mjs";
 import { HerdrBridge } from "./herdr.mjs";
 import { acceptWebSocketUpgrade } from "./ws.mjs";
 
@@ -506,8 +506,9 @@ export class PocketCrewHostServer {
               to: agent.state,
               summary: agent.summary,
             });
-            if (NOTIFICATION_EVENTS.includes(agent.state)) {
-              void this.notifier.notifyTransition(agent.sessionId || agent.paneId, agent.state, agent).catch(() => {});
+            const notifyEvent = mapAgentStateToNotificationEvent(agent.state);
+            if (notifyEvent) {
+              void this.notifier.notifyTransition(agent.sessionId || agent.paneId, notifyEvent, agent).catch(() => {});
             }
           }
         }

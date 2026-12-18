@@ -34,19 +34,19 @@ enum LaunchAgentOutcome: Equatable {
 
 @MainActor
 final class InboxStore: ObservableObject {
-    @Published internal(set) var sessions: [AgentSession] = []
-    @Published internal(set) var workspaces: [HerdrCLIWorkspace] = []
-    @Published internal(set) var savedProfiles: [HostProfile] = []
-    @Published internal(set) var activeProfile: HostProfile?
-    @Published internal(set) var connectionState: ConnectionState = .disconnected
-    @Published internal(set) var isRefreshing = false
-    @Published internal(set) var isLaunchingAgent = false
-    @Published internal(set) var isReconnecting = false
-    @Published internal(set) var isCheckingDiagnostics = false
-    @Published internal(set) var isRealtimeConnected = false
-    @Published internal(set) var diagnostics: HostDiagnosticsReport?
-    @Published internal(set) var lastRefreshError: String?
-    @Published internal(set) var lastSyncedAt: Date?
+    @Published var sessions: [AgentSession] = []
+    @Published var workspaces: [HerdrCLIWorkspace] = []
+    @Published var savedProfiles: [HostProfile] = []
+    @Published var activeProfile: HostProfile?
+    @Published var connectionState: ConnectionState = .disconnected
+    @Published var isRefreshing = false
+    @Published var isLaunchingAgent = false
+    @Published var isReconnecting = false
+    @Published var isCheckingDiagnostics = false
+    @Published var isRealtimeConnected = false
+    @Published var diagnostics: HostDiagnosticsReport?
+    @Published var lastRefreshError: String?
+    @Published var lastSyncedAt: Date?
     @Published var pendingHostKeyApproval: PendingHostKeyApproval?
     @Published var pendingForceSend: PendingForceSend?
     @Published var activeRemoteScreen: RemoteScreenSession?

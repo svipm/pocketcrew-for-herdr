@@ -198,10 +198,21 @@ struct SessionDetailView: View {
                 .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showingFileBrowser) {
-            HostFileBrowserSheet(initialPath: currentSession?.cwd)
-                .environmentObject(inbox)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+            HostFileBrowserSheet(
+                initialPath: currentSession?.cwd,
+                onInsertPath: { insertedPath in
+                    let trimmedDraft = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmedDraft.isEmpty {
+                        draft = insertedPath
+                    } else {
+                        draft = trimmedDraft + " " + insertedPath
+                    }
+                    composerFocused = true
+                }
+            )
+            .environmentObject(inbox)
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
         .alert(
             "会话正在运行",

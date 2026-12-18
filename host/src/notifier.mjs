@@ -3,6 +3,28 @@ import path from "node:path";
 
 export const NOTIFICATION_EVENTS = ["needs_approval", "completed", "error"];
 const PROVIDERS = ["webhook", "bark", "ntfy"];
+
+export function mapAgentStateToNotificationEvent(rawState) {
+  const state = String(rawState || "").trim().toLowerCase();
+  if (!state) return null;
+  if (["needs_approval", "needs_input", "waiting", "attention", "blocked", "approval", "confirm"].includes(state)) {
+    return "needs_approval";
+  }
+  if (["completed", "done", "finished", "success"].includes(state)) {
+    return "completed";
+  }
+  if (["error", "failed", "stuck"].includes(state)) {
+    return "error";
+  }
+  return null;
+}
+
+export function encodeRFC2047Header(value) {
+  const raw = String(value ?? "").replace(/[\r\n]+/g, " ").trim();
+  if (!raw) return "PocketCrew";
+  if (/^[\x20-\x7e]+$/.test(raw)) return raw;
+  return `=?UTF-8?B?${Buffer.from(raw, "utf8").toString("base64")}?=`;
+}
 export const DEFAULT_NOTIFICATION_CONFIG = Object.freeze({
   enabled: false, provider: "webhook", endpointUrl: "", topic: "", bearerToken: "",
   events: ["needs_approval", "completed", "error"], cooldownSeconds: 30,
@@ -58,7 +80,7 @@ export class NotificationEngine {
     let payload = { title, body, event, sessionId };
     if (config.provider === "ntfy") {
       if (config.topic && !endpoint.replace(/\/$/, "").endsWith("/" + encodeURIComponent(config.topic))) endpoint = endpoint.replace(/\/$/, "") + "/" + encodeURIComponent(config.topic);
-      headers["Content-Type"] = "text/plain; charset=utf-8"; headers.Title = title; payload = body;
+      headers["Content-Type"] = "text/plain; charset=utf-8"; headers.Title = encodeRFC2047Header(title); payload = body;
     } else if (config.provider === "bark") {
       payload = { title, body, group: "PocketCrew", event, sessionId };
     }

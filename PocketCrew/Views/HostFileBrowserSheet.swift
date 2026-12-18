@@ -9,10 +9,14 @@ struct HostFileBrowserSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let initialPath: String?
+    var onInsertPath: ((String) -> Void)? = nil
 
     @State private var listing: HostDirectoryListing?
     @State private var preview: HostFileReadResponse?
+    @State private var previewImage: UIImage?
+    @State private var isLoadingImage = false
     @State private var selectedFile: HostFileEntry?
+    @State private var searchQuery = ""
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var isDownloading = false
@@ -26,11 +30,31 @@ struct HostFileBrowserSheet: View {
     @State private var uploadedPath: String?
 
     private static let maximumUploadBytes = 25 * 1024 * 1024
+    private static let maximumInlineImageBytes = 10 * 1024 * 1024
 
     private struct PendingUpload {
         let data: Data
         let directory: String
         let name: String
+    }
+
+    private struct BreadcrumbSegment {
+        let title: String
+        let path: String
+    }
+
+    private var filteredDirectories: [HostDirectoryEntry] {
+        guard let dirs = listing?.directories else { return [] }
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return dirs }
+        return dirs.filter { $0.name.localizedCaseInsensitiveContains(q) }
+    }
+
+    private var filteredFiles: [HostFileEntry] {
+        let files = listing?.files ?? []
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return files }
+        return files.filter { $0.name.localizedCaseInsensitiveContains(q) }
     }
 
     var body: some View {
@@ -50,6 +74,7 @@ struct HostFileBrowserSheet: View {
                     } actions: {
                         Button("重试") { Task { await loadDirectory(at: initialPath) } }
                             .buttonStyle(.borderedProminent)
+                            .tint(PocketPalette.accent)
                     }
                 }
             }
@@ -79,18 +104,46 @@ struct HostFileBrowserSheet: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button(preview == nil ? "完成" : "返回") {
-                        if preview != nil { self.preview = nil } else { dismiss() }
+                        if preview != nil {
+                            self.preview = nil
+                            self.previewImage = nil
+                        } else {
+                            dismiss()
+                        }
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     if let preview {
-                        Button {
-                            Task { await prepareDownload(preview) }
-                        } label: {
-                            if isDownloading { ProgressView() } else { Image(systemName: "square.and.arrow.down") }
+                        HStack(spacing: 12) {
+                            if let onInsertPath {
+                                Button {
+                                    PocketHaptics.notify(.success)
+                                    onInsertPath(preview.path)
+                                    dismiss()
+                                } label: {
+                                    Image(systemName: "text.insert")
+                                }
+                                .accessibilityLabel("引用路径到输入框")
+                            }
+
+                            if !preview.isBinary, let content = preview.content {
+                                Button {
+                                    UIPasteboard.general.string = content
+                                    inbox.showToast("已复制文件内容", style: .success)
+                                } label: {
+                                    Image(systemName: "doc.on.doc")
+                                }
+                                .accessibilityLabel("复制文件内容")
+                            }
+
+                            Button {
+                                Task { await prepareDownload(preview) }
+                            } label: {
+                                if isDownloading { ProgressView() } else { Image(systemName: "square.and.arrow.down") }
+                            }
+                            .disabled(isDownloading)
+                            .accessibilityLabel("下载并分享文件")
                         }
-                        .disabled(isDownloading)
-                        .accessibilityLabel("下载并分享文件")
                     } else {
                         HStack(spacing: 14) {
                             Menu {
@@ -159,14 +212,14 @@ struct HostFileBrowserSheet: View {
                 get: { pendingUpload != nil },
                 set: { if !$0 { pendingUpload = nil } }
             )) {
-                Button("覆盖上传") {
+                Button("覆盖上传", role: .destructive) {
                     guard let pendingUpload else { return }
                     self.pendingUpload = nil
                     Task { await upload(pendingUpload, overwrite: true) }
                 }
                 Button("取消", role: .cancel) { pendingUpload = nil }
             } message: {
-                Text("电脑端已有同名文件，是否覆盖？")
+                Text("电脑端已有同名文件「\(pendingUpload?.name ?? "")」，是否覆盖？")
             }
             .alert("上传失败", isPresented: Binding(
                 get: { uploadError != nil },
@@ -180,51 +233,113 @@ struct HostFileBrowserSheet: View {
     }
 
     private func directoryListing(_ listing: HostDirectoryListing) -> some View {
-        List {
+        let segments = breadcrumbSegments(for: listing.path, rootPath: listing.rootPath)
+        return List {
             Section {
+                if !segments.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 4) {
+                            ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
+                                let isLast = index == segments.count - 1
+                                Button {
+                                    guard !isLast else { return }
+                                    PocketHaptics.selection()
+                                    searchQuery = ""
+                                    Task { await loadDirectory(at: segment.path) }
+                                } label: {
+                                    Text(segment.title)
+                                        .font(.caption.monospaced().weight(isLast ? .bold : .medium))
+                                        .foregroundStyle(isLast ? PocketPalette.accent : PocketPalette.ink)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(
+                                            isLast ? PocketPalette.accent.opacity(0.12) : PocketPalette.surface,
+                                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(isLast || isLoading)
+
+                                if !isLast {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(PocketPalette.muted.opacity(0.7))
+                                }
+                            }
+                        }
+                    }
+                }
                 Text(listing.path)
-                    .font(.caption.monospaced())
+                    .font(.caption2.monospaced())
                     .foregroundStyle(PocketPalette.muted)
                     .textSelection(.enabled)
                 if let parent = listing.parent {
                     Button {
+                        PocketHaptics.selection()
+                        searchQuery = ""
                         Task { await loadDirectory(at: parent) }
                     } label: {
                         Label("返回上一级", systemImage: "arrow.turn.up.left")
+                            .foregroundStyle(PocketPalette.accent)
                     }
                 }
             }
 
-            Section("文件夹") {
-                if listing.directories.isEmpty {
-                    Text("此目录没有子文件夹")
-                        .foregroundStyle(PocketPalette.muted)
-                }
-                ForEach(listing.directories) { directory in
-                    Button {
-                        Task { await loadDirectory(at: directory.path) }
-                    } label: {
-                        Label(directory.name, systemImage: "folder")
-                            .foregroundStyle(PocketPalette.ink)
+            if !filteredDirectories.isEmpty || searchQuery.isEmpty {
+                Section("文件夹（\(filteredDirectories.count)）") {
+                    if filteredDirectories.isEmpty {
+                        Text("此目录没有子文件夹")
+                            .foregroundStyle(PocketPalette.muted)
                     }
-                    .disabled(isLoading)
+                    ForEach(filteredDirectories) { directory in
+                        Button {
+                            PocketHaptics.selection()
+                            searchQuery = ""
+                            Task { await loadDirectory(at: directory.path) }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: directory.isGitRepo ? "folder.fill.badge.gearshape" : "folder.fill")
+                                    .foregroundStyle(directory.isGitRepo ? PocketPalette.accent : PocketPalette.amber)
+                                Text(directory.name)
+                                    .foregroundStyle(PocketPalette.ink)
+                                    .lineLimit(1)
+                                Spacer()
+                                if directory.isGitRepo {
+                                    Text("Git")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(PocketPalette.success)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(PocketPalette.success.opacity(0.12), in: Capsule())
+                                }
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(PocketPalette.muted)
+                            }
+                        }
+                        .disabled(isLoading)
+                    }
                 }
             }
 
-            Section("文件") {
-                if (listing.files ?? []).isEmpty {
-                    Text("此目录没有可显示的文件")
+            Section("文件（\(filteredFiles.count)）") {
+                if filteredFiles.isEmpty {
+                    Text(searchQuery.isEmpty ? "此目录没有可显示的文件" : "没有匹配的文件")
                         .foregroundStyle(PocketPalette.muted)
                 }
-                ForEach(listing.files ?? []) { file in
+                ForEach(filteredFiles) { file in
                     Button {
+                        PocketHaptics.selection()
                         Task { await loadFile(file) }
                     } label: {
                         HStack(spacing: 10) {
-                            Image(systemName: file.isBinary ? "doc.zipper" : "doc.text")
-                                .foregroundStyle(PocketPalette.accent)
+                            Image(systemName: symbolForFile(file))
+                                .foregroundStyle(colorForFile(file))
+                                .frame(width: 22)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(file.name).foregroundStyle(PocketPalette.ink)
+                                Text(file.name)
+                                    .foregroundStyle(PocketPalette.ink)
+                                    .lineLimit(1)
                                 Text(ByteCountFormatter.string(fromByteCount: file.size, countStyle: .file))
                                     .font(.caption2)
                                     .foregroundStyle(PocketPalette.muted)
@@ -233,6 +348,22 @@ struct HostFileBrowserSheet: View {
                             Image(systemName: "chevron.right")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(PocketPalette.muted)
+                        }
+                    }
+                    .contextMenu {
+                        Button {
+                            UIPasteboard.general.string = file.path
+                            inbox.showToast("已复制文件路径", detail: file.path, style: .success)
+                        } label: {
+                            Label("复制文件路径", systemImage: "doc.on.doc")
+                        }
+                        if let onInsertPath {
+                            Button {
+                                onInsertPath(file.path)
+                                dismiss()
+                            } label: {
+                                Label("引用路径到输入框", systemImage: "text.insert")
+                            }
                         }
                     }
                     .disabled(isLoading)
@@ -252,13 +383,63 @@ struct HostFileBrowserSheet: View {
             }
         }
         .scrollContentBackground(.hidden)
+        .searchable(text: $searchQuery, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "筛选文件夹或文件")
+        .refreshable {
+            await loadDirectory(at: listing.path)
+        }
         .overlay { if isLoading { ProgressView().padding(14).background(.regularMaterial, in: Capsule()) } }
     }
 
     private func filePreview(_ file: HostFileReadResponse) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            if file.isBinary {
-                ContentUnavailableView("二进制文件", systemImage: "doc.zipper", description: Text("此文件无法作为文本预览。可使用右上角下载按钮导出或分享。"))
+            HStack(spacing: 8) {
+                Text(file.path)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(PocketPalette.muted)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                Spacer()
+                Text(ByteCountFormatter.string(fromByteCount: file.size, countStyle: .file))
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(PocketPalette.muted)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(PocketPalette.surface)
+
+            Divider().overlay(PocketPalette.line)
+
+            if isImageFile(name: file.name, mimeType: file.mimeType) {
+                if let previewImage {
+                    ScrollView([.vertical, .horizontal]) {
+                        Image(uiImage: previewImage)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: .infinity)
+                            .padding(16)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if isLoadingImage {
+                    VStack(spacing: 12) {
+                        ProgressView().controlSize(.large)
+                        Text("正在加载图片预览…")
+                            .font(.subheadline)
+                            .foregroundStyle(PocketPalette.muted)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ContentUnavailableView(
+                        "图片预览不可用",
+                        systemImage: "photo",
+                        description: Text("点击右上角下载按钮可导出或查看原图。")
+                    )
+                }
+            } else if file.isBinary {
+                ContentUnavailableView(
+                    "二进制文件",
+                    systemImage: "doc.zipper",
+                    description: Text("此文件无法作为文本预览。可使用右上角下载按钮导出或分享。")
+                )
             } else {
                 if file.truncated {
                     Label("预览已截断（最多读取 256 KB）", systemImage: "exclamationmark.triangle.fill")
@@ -286,6 +467,8 @@ struct HostFileBrowserSheet: View {
         }
     }
 
+    // MARK: - Loading & File Helpers
+
     @MainActor
     private func loadDirectory(at path: String?) async {
         isLoading = true
@@ -309,10 +492,21 @@ struct HostFileBrowserSheet: View {
         selectedFile = file
         isLoading = true
         errorMessage = nil
+        previewImage = nil
         defer { isLoading = false }
         do {
-            preview = try await inbox.readHostFile(at: file.path)
+            let loaded = try await inbox.readHostFile(at: file.path)
+            preview = loaded
             selectedFile = nil
+            if isImageFile(name: loaded.name, mimeType: loaded.mimeType),
+               loaded.size <= Self.maximumInlineImageBytes {
+                isLoadingImage = true
+                defer { isLoadingImage = false }
+                if let data = try? await inbox.downloadHostFile(at: loaded.path),
+                   let image = UIImage(data: data) {
+                    previewImage = image
+                }
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -326,7 +520,9 @@ struct HostFileBrowserSheet: View {
         do {
             let data = try await inbox.downloadHostFile(at: file.path)
             let safeName = URL(fileURLWithPath: file.name).lastPathComponent
-            let destination = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "-" + safeName)
+            let exportDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+            let destination = exportDir.appendingPathComponent(safeName.isEmpty ? "download" : safeName)
             try data.write(to: destination, options: .atomic)
             shareURL = destination
         } catch {
@@ -348,11 +544,21 @@ struct HostFileBrowserSheet: View {
                     .foregroundStyle(PocketPalette.muted)
             }
             Spacer(minLength: 4)
-            Button("复制路径") {
-                UIPasteboard.general.string = path
-                inbox.showToast("已复制文件路径", style: .success)
+            if let onInsertPath {
+                Button("引用") {
+                    PocketHaptics.notify(.success)
+                    onInsertPath(path)
+                    dismiss()
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(PocketPalette.accent)
+            } else {
+                Button("复制路径") {
+                    UIPasteboard.general.string = path
+                    inbox.showToast("已复制文件路径", style: .success)
+                }
+                .font(.caption.weight(.semibold))
             }
-            .font(.caption.weight(.semibold))
             Button {
                 withAnimation { uploadedPath = nil }
             } label: {
@@ -386,10 +592,52 @@ struct HostFileBrowserSheet: View {
                 uploadError = "无法读取所选照片"
                 return
             }
-            await upload(data: data, name: "photo-\(Self.timestamp()).jpg")
+            let ext = Self.detectImageExtension(for: data)
+            await upload(data: data, name: "photo-\(Self.timestamp()).\(ext)")
         } catch {
             uploadError = "读取照片失败：\(error.localizedDescription)"
         }
+    }
+
+    static func detectImageExtension(for data: Data) -> String {
+        let bytes = [UInt8](data.prefix(12))
+        if bytes.count >= 4, bytes[0] == 0x89, bytes[1] == 0x50, bytes[2] == 0x4E, bytes[3] == 0x47 {
+            return "png"
+        }
+        if bytes.count >= 3, bytes[0] == 0x47, bytes[1] == 0x49, bytes[2] == 0x46 {
+            return "gif"
+        }
+        if bytes.count >= 12,
+           bytes[0] == 0x52, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x46,
+           bytes[8] == 0x57, bytes[9] == 0x45, bytes[10] == 0x42, bytes[11] == 0x50 {
+            return "webp"
+        }
+        if bytes.count >= 12,
+           bytes[4] == 0x66, bytes[5] == 0x74, bytes[6] == 0x79, bytes[7] == 0x70 {
+            let brand = String(bytes: bytes[8..<12], encoding: .ascii)?.lowercased() ?? ""
+            if brand.hasPrefix("hei") || brand == "mif1" || brand == "msf1" {
+                return "heic"
+            }
+        }
+        return "jpg"
+    }
+
+    private func isImageFile(name: String, mimeType: String?) -> Bool {
+        if let mime = mimeType?.lowercased(), mime.hasPrefix("image/") {
+            return true
+        }
+        let ext = URL(fileURLWithPath: name).pathExtension.lowercased()
+        return ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif"].contains(ext)
+    }
+
+    private func symbolForFile(_ file: HostFileEntry) -> String {
+        if isImageFile(name: file.name, mimeType: nil) { return "photo" }
+        return file.isBinary ? "doc.zipper" : "doc.text"
+    }
+
+    private func colorForFile(_ file: HostFileEntry) -> Color {
+        if isImageFile(name: file.name, mimeType: nil) { return PocketPalette.violet }
+        return file.isBinary ? PocketPalette.muted : PocketPalette.accent
     }
 
     private static func timestamp() -> String {
@@ -420,8 +668,15 @@ struct HostFileBrowserSheet: View {
                 name: pending.name,
                 overwrite: overwrite
             )
+            PocketHaptics.notify(.success)
             withAnimation { uploadedPath = response.path }
             await loadDirectory(at: pending.directory)
+        } catch let companionError as HostCompanionError {
+            if case .fileExists = companionError {
+                pendingUpload = pending
+            } else {
+                uploadError = companionError.localizedDescription
+            }
         } catch {
             let message = error.localizedDescription
             if message.localizedCaseInsensitiveContains("409") ||
@@ -432,6 +687,52 @@ struct HostFileBrowserSheet: View {
                 uploadError = message
             }
         }
+    }
+
+    private func breadcrumbSegments(for path: String, rootPath: String?) -> [BreadcrumbSegment] {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+
+        let isWindows = trimmed.contains("\\") && !trimmed.contains("/")
+        var allSegments: [BreadcrumbSegment] = []
+
+        if isWindows {
+            let parts = trimmed.split(separator: "\\", omittingEmptySubsequences: true).map(String.init)
+            var running = ""
+            for (index, part) in parts.enumerated() {
+                if index == 0 {
+                    running = part + "\\"
+                    allSegments.append(BreadcrumbSegment(title: part, path: running))
+                } else {
+                    running = running.hasSuffix("\\") ? running + part : running + "\\" + part
+                    allSegments.append(BreadcrumbSegment(title: part, path: running))
+                }
+            }
+        } else {
+            if trimmed.hasPrefix("/") {
+                allSegments.append(BreadcrumbSegment(title: "/", path: "/"))
+            }
+            let parts = trimmed.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+            var running = ""
+            for part in parts {
+                running = trimmed.hasPrefix("/")
+                    ? running + "/" + part
+                    : (running.isEmpty ? part : running + "/" + part)
+                allSegments.append(BreadcrumbSegment(title: part, path: running))
+            }
+        }
+
+        guard let rawRoot = rootPath?.trimmingCharacters(in: .whitespacesAndNewlines), !rawRoot.isEmpty else {
+            return allSegments
+        }
+        let normalizedRoot = isWindows ? rawRoot.lowercased() : rawRoot
+        if let rootIdx = allSegments.firstIndex(where: { seg in
+            let cmp = isWindows ? seg.path.lowercased() : seg.path
+            return cmp == normalizedRoot || cmp.trimmingCharacters(in: CharacterSet(charactersIn: "/\\")) == normalizedRoot.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+        }) {
+            return Array(allSegments[rootIdx...])
+        }
+        return allSegments
     }
 }
 
