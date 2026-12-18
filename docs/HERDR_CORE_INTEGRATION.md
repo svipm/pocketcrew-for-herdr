@@ -2,7 +2,7 @@
 
 This document tracks the integration of Herdr CLI, Herdr Core compatibility, and full-computer remote control in PocketCrew.
 
-## Implemented (v0.2.0)
+## Implemented (v0.3.0)
 
 1. **局域网 / Tailscale SSH transport (`apple/swift-nio-ssh`)**:
    - `SSHClientSessionManager` manages a multiplexed NIOSSH connection supporting both `exec` byte streams (`SSHExecByteStream: HerdrByteStream`) and local TCP port forwarding (`direct-tcpip` via `SSHLocalPortForward`).
@@ -25,12 +25,24 @@ This document tracks the integration of Herdr CLI, Herdr Core compatibility, and
    - Also supports direct Tailscale HTTPS URLs (`tailscale serve`).
    - Herdr CLI's live agent inbox and reply flow are the primary mobile workflow; the noVNC desktop is a secondary, on-demand takeover tool. `RemoteDesktopView` embeds noVNC in `WKWebView` with a Liquid Glass control bar. Tap sends a left click, double-tap sends a double click, a 0.5-second hold sends a right click with haptic feedback, dragging sends remote wheel input (or left-button drag when drag mode is toggled on), and a two-finger pinch zooms the local canvas (with a one-tap zoom reset badge in the top bar); dragging while zoomed pans the canvas.
    - The keyboard button brings up the native iOS keyboard (`BackspaceAwareTextField`). Committed text and Chinese IME input are sent as VNC keysyms to the remote desktop's focused app, and pressing Backspace on an empty input reliably forwards Backspace to the remote host. The control bar also provides one-tap iOS clipboard typing, latched `Ctrl` / `Alt` / `Shift` modifiers, and `Esc`, `Tab`, `Ctrl+C`, `Ctrl+V`, `Win`, `Enter`, and arrow shortcuts directly through the noVNC RFB client.
+6. **PocketCrew Host companion (macOS & Windows)**:
+   - The Node.js 20+ daemon in `host/` exposes the authenticated snapshot, Agent, Git, clipboard, doctor, and WebSocket event APIs on loopback. `scripts/setup-host-macos.sh` installs a LaunchAgent; `scripts/setup-host-windows.ps1` registers a Windows login task. Both scripts initialize the host, run diagnostics, and print a pairing QR code.
+   - File browsing and download stay inside configured workspace roots: `GET /v1/fs/list?includeFiles=1` lists directories and files, `GET /v1/fs/read` returns a bounded text preview, and `GET /v1/fs/download` streams an allowed file for download. Parent traversal and symlink escapes are rejected.
+   - The host test suite runs with Node.js 22 on both Ubuntu and Windows in `.github/workflows/ios.yml`; the same workflow keeps Xcode 27.2 XCTest and unsigned IPA packaging.
+
+## Parallel v0.3.1 host capabilities
+
+These host API capabilities are being documented against their delivery contract while implementation proceeds:
+
+1. **Bidirectional file transfer**: in addition to listing, preview, and download, the phone uploads files or photos using `POST /v1/fs/upload?dir=<dir>&name=<filename>&overwrite=<0|1>`. Uploads are limited to 25 MB and destination paths must remain inside configured workspace roots. An existing destination returns `409` unless `overwrite=1`.
+2. **Agent approval and completion notifications**: `GET /v1/notifications/config` reads configuration, `POST /v1/notifications/config` updates it, and `POST /v1/notifications/test` sends a test. Providers are Webhook, Bark, and ntfy. Events are `needs_approval`, `completed`, and `error`, with per-event cooldown debouncing. This works without Apple certificates.
+3. **Tag release automation**: push `v0.3.1` with `git tag v0.3.1 && git push origin v0.3.1` to produce an unsigned IPA and macOS/Windows host packages.
 
 ## Next milestones
 
 1. **Live event stream (`events.subscribe`)**: add a persistent Herdr CLI socket bridge for real-time inbox updates instead of the current 10-second snapshot refresh.
 2. **Interactive framed terminal (`terminal.attach`)**: implement the framed attach protocol with terminal emulator rendering, resize, focus, detach, and reconnect.
-3. **Host-side notifications & file transfer**: SFTP file transfer over the existing SSH session, clipboard sync, and optional host-side push design.
+3. **Larger or resumable transfer**: consider transfer options for files beyond the current 25 MB upload limit.
 
 ## Connection and privacy constraints
 

@@ -58,6 +58,111 @@ struct HostDirectoryListing: Codable, Equatable, Sendable {
     let parent: String?
     let isGitRepo: Bool
     let directories: [HostDirectoryEntry]
+    let files: [HostFileEntry]?
+}
+
+struct HostFileEntry: Codable, Identifiable, Equatable, Sendable {
+    var id: String { path }
+    let name: String
+    let path: String
+    let size: Int64
+    let modifiedAt: String?
+    let isBinary: Bool
+}
+
+struct HostFileReadResponse: Codable, Equatable, Sendable {
+    let path: String
+    let name: String
+    let size: Int64
+    let truncated: Bool
+    let isBinary: Bool
+    let mimeType: String?
+    let content: String?
+}
+
+struct HostFileUploadResponse: Codable, Equatable, Sendable {
+    let path: String
+    let name: String
+    let size: Int64
+    let modifiedAt: String?
+    let overwritten: Bool
+}
+
+enum HostNotificationProvider: String, Codable, CaseIterable, Identifiable, Sendable {
+    case webhook
+    case bark
+    case ntfy
+
+    var id: String { rawValue }
+}
+
+struct HostNotificationConfig: Codable, Equatable, Sendable {
+    let enabled: Bool
+    let provider: HostNotificationProvider
+    let endpointUrl: String
+    let topic: String
+    let events: [String]
+    let cooldownSeconds: Int
+    let hasBearerToken: Bool
+}
+
+struct HostNotificationConfigUpdate: Codable, Equatable, Sendable {
+    let enabled: Bool
+    let provider: HostNotificationProvider
+    let endpointUrl: String
+    let topic: String
+    let bearerToken: String?
+    let clearBearerToken: Bool
+    let events: [String]
+    let cooldownSeconds: Int
+}
+
+struct HostNotificationTestResponse: Codable, Equatable, Sendable {
+    let ok: Bool
+    let provider: HostNotificationProvider
+    let statusCode: Int?
+    let message: String
+}
+
+enum HostCompanionFileURL {
+    static func list(baseURL: URL, path: String?, includeFiles: Bool = true) -> URL? {
+        make(baseURL: baseURL, path: "/v1/fs/list", queryItems: [
+            path.map { URLQueryItem(name: "path", value: $0) },
+            includeFiles ? URLQueryItem(name: "includeFiles", value: "1") : nil
+        ].compactMap { $0 })
+    }
+
+    static func read(baseURL: URL, path: String, maxBytes: Int = 262_144) -> URL? {
+        make(baseURL: baseURL, path: "/v1/fs/read", queryItems: [
+            URLQueryItem(name: "path", value: path),
+            URLQueryItem(name: "maxBytes", value: String(maxBytes))
+        ])
+    }
+
+    static func download(baseURL: URL, path: String) -> URL? {
+        make(baseURL: baseURL, path: "/v1/fs/download", queryItems: [URLQueryItem(name: "path", value: path)])
+    }
+
+    static func upload(baseURL: URL, directory: String, name: String, overwrite: Bool) -> URL? {
+        make(baseURL: baseURL, path: "/v1/fs/upload", queryItems: [
+            URLQueryItem(name: "dir", value: directory),
+            URLQueryItem(name: "name", value: name),
+            URLQueryItem(name: "overwrite", value: overwrite ? "1" : "0")
+        ])
+    }
+
+    static func requestURL(baseURL: URL, path: String, queryItems: [URLQueryItem]) -> URL? {
+        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { return nil }
+        components.percentEncodedPath = path
+        if !queryItems.isEmpty {
+            components.queryItems = queryItems
+        }
+        return components.url
+    }
+
+    private static func make(baseURL: URL, path: String, queryItems: [URLQueryItem]) -> URL? {
+        requestURL(baseURL: baseURL, path: path, queryItems: queryItems)
+    }
 }
 
 struct HostGitChangedFile: Codable, Identifiable, Equatable, Sendable {

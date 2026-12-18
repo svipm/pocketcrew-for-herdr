@@ -4,6 +4,9 @@ enum HostCompanionError: Error, LocalizedError {
     case invalidEndpoint
     case unauthorized
     case agentBlocked(String)
+    case fileExists
+    case fileTooLarge
+    case accessDenied(String)
     case httpError(Int, String)
     case decodingFailed(String)
 
@@ -18,6 +21,13 @@ enum HostCompanionError: Error, LocalizedError {
             return trimmed.isEmpty
                 ? "Agent 正在等待审批确认，请先在下方快捷按键栏处理。"
                 : "Agent 正在等待审批确认：\(trimmed)"
+        case .fileExists:
+            return "电脑端已有同名文件，请选择覆盖上传。"
+        case .fileTooLarge:
+            return "文件超过电脑端允许的 25 MB 上传限制。"
+        case .accessDenied(let detail):
+            let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? "电脑端拒绝访问该路径。" : "电脑端拒绝访问该路径：\(trimmed)"
         case .httpError(let code, let message):
             return message.isEmpty ? "电脑端伴侣返回错误（HTTP \(code)）。" : message
         case .decodingFailed(let detail):
@@ -239,6 +249,55 @@ final class LiveHostCompanionConnection: LiveAgentConnection {
         return try await requestJSON(method: "GET", path: "/v1/fs/list", queryItems: items)
     }
 
+    func listFiles(at path: String) async throws -> HostDirectoryListing {
+        try await requestJSON(method: "GET", path: "/v1/fs/list", queryItems: [
+            URLQueryItem(name: "path", value: path),
+            URLQueryItem(name: "includeFiles", value: "1")
+        ])
+    }
+
+    func readFile(at path: String, maxBytes: Int = 262_144) async throws -> HostFileReadResponse {
+        try await requestJSON(method: "GET", path: "/v1/fs/read", queryItems: [
+            URLQueryItem(name: "path", value: path),
+            URLQueryItem(name: "maxBytes", value: String(maxBytes))
+        ])
+    }
+
+    func downloadFile(at path: String) async throws -> Data {
+        try await executeRequest(method: "GET", path: "/v1/fs/download", queryItems: [
+            URLQueryItem(name: "path", value: path)
+        ], body: nil, timeout: 45)
+    }
+
+    func uploadFile(data: Data, directory: String, name: String, overwrite: Bool) async throws -> HostFileUploadResponse {
+        try await requestJSON(
+            method: "POST",
+            path: "/v1/fs/upload",
+            queryItems: [
+                URLQueryItem(name: "dir", value: directory),
+                URLQueryItem(name: "name", value: name),
+                URLQueryItem(name: "overwrite", value: overwrite ? "1" : "0")
+            ],
+            body: data,
+            timeout: 45,
+            contentType: "application/octet-stream"
+        )
+    }
+
+    func fetchNotificationConfig() async throws -> HostNotificationConfig {
+        try await requestJSON(method: "GET", path: "/v1/notifications/config")
+    }
+
+    func updateNotificationConfig(_ update: HostNotificationConfigUpdate) async throws -> HostNotificationConfig {
+        let body = try JSONEncoder().encode(update)
+        return try await requestJSON(method: "POST", path: "/v1/notifications/config", body: body)
+    }
+
+    func sendNotificationTest(title: String, body: String) async throws -> HostNotificationTestResponse {
+        let payload = try JSONSerialization.data(withJSONObject: ["title": title, "body": body])
+        return try await requestJSON(method: "POST", path: "/v1/notifications/test", body: payload, timeout: 15)
+    }
+
     func fetchGitStatus(at path: String) async throws -> HostGitStatusReport {
         try await requestJSON(
             method: "GET",
@@ -442,16 +501,10 @@ final class LiveHostCompanionConnection: LiveAgentConnection {
         path: String,
         queryItems: [URLQueryItem] = [],
         body: Data? = nil,
-        timeout: TimeInterval = 20
+        timeout: TimeInterval = 20,
+        contentType: String = "application/json"
     ) throws -> URLRequest {
-        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
-            throw HostCompanionError.invalidEndpoint
-        }
-        components.percentEncodedPath = path
-        if !queryItems.isEmpty {
-            components.queryItems = queryItems
-        }
-        guard let url = components.url else {
+        guard let url = HostCompanionFileURL.requestURL(baseURL: baseURL, path: path, queryItems: queryItems) else {
             throw HostCompanionError.invalidEndpoint
         }
         var request = URLRequest(url: url, timeoutInterval: timeout)
@@ -459,7 +512,7 @@ final class LiveHostCompanionConnection: LiveAgentConnection {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         if let body {
             request.httpBody = body
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue(contentType, forHTTPHeaderField: "Content-Type")
         }
         return request
     }
@@ -469,9 +522,10 @@ final class LiveHostCompanionConnection: LiveAgentConnection {
         path: String,
         queryItems: [URLQueryItem] = [],
         body: Data? = nil,
-        timeout: TimeInterval = 20
+        timeout: TimeInterval = 20,
+        contentType: String = "application/json"
     ) async throws -> T {
-        let data = try await executeRequest(method: method, path: path, queryItems: queryItems, body: body, timeout: timeout)
+        let data = try await executeRequest(method: method, path: path, queryItems: queryItems, body: body, timeout: timeout, contentType: contentType)
         do {
             return try JSONDecoder().decode(T.self, from: data)
         } catch {
@@ -484,9 +538,10 @@ final class LiveHostCompanionConnection: LiveAgentConnection {
         path: String,
         queryItems: [URLQueryItem] = [],
         body: Data? = nil,
-        timeout: TimeInterval = 20
+        timeout: TimeInterval = 20,
+        contentType: String = "application/json"
     ) async throws {
-        _ = try await executeRequest(method: method, path: path, queryItems: queryItems, body: body, timeout: timeout)
+        _ = try await executeRequest(method: method, path: path, queryItems: queryItems, body: body, timeout: timeout, contentType: contentType)
     }
 
     private func executeRequest(
@@ -494,9 +549,10 @@ final class LiveHostCompanionConnection: LiveAgentConnection {
         path: String,
         queryItems: [URLQueryItem],
         body: Data?,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        contentType: String = "application/json"
     ) async throws -> Data {
-        let req = try buildRequest(method: method, path: path, queryItems: queryItems, body: body, timeout: timeout)
+        let req = try buildRequest(method: method, path: path, queryItems: queryItems, body: body, timeout: timeout, contentType: contentType)
         let (data, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse else {
             throw HostCompanionError.invalidEndpoint
@@ -506,6 +562,15 @@ final class LiveHostCompanionConnection: LiveAgentConnection {
             let msg = env?.error ?? String(data: data, encoding: .utf8) ?? ""
             if http.statusCode == 401 {
                 throw HostCompanionError.unauthorized
+            }
+            if env?.code == "FILE_EXISTS" {
+                throw HostCompanionError.fileExists
+            }
+            if env?.code == "FILE_TOO_LARGE" || http.statusCode == 413 {
+                throw HostCompanionError.fileTooLarge
+            }
+            if http.statusCode == 403 {
+                throw HostCompanionError.accessDenied(msg)
             }
             if http.statusCode == 409 || env?.code == "AGENT_BLOCKED" {
                 throw HostCompanionError.agentBlocked(msg)

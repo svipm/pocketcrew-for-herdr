@@ -79,6 +79,13 @@ protocol LiveAgentConnection: AgentConnection {
     func closeAgent(_ address: String) async throws
     func fetchDiagnostics() async throws -> HostDiagnosticsReport
     func listDirectories(at path: String?) async throws -> HostDirectoryListing
+    func listFiles(at path: String) async throws -> HostDirectoryListing
+    func readFile(at path: String, maxBytes: Int) async throws -> HostFileReadResponse
+    func downloadFile(at path: String) async throws -> Data
+    func uploadFile(data: Data, directory: String, name: String, overwrite: Bool) async throws -> HostFileUploadResponse
+    func fetchNotificationConfig() async throws -> HostNotificationConfig
+    func updateNotificationConfig(_ update: HostNotificationConfigUpdate) async throws -> HostNotificationConfig
+    func sendNotificationTest(title: String, body: String) async throws -> HostNotificationTestResponse
     func fetchGitStatus(at path: String) async throws -> HostGitStatusReport
     func readHostClipboard() async throws -> String
     func writeHostClipboard(_ text: String) async throws
@@ -132,6 +139,34 @@ extension LiveAgentConnection {
     }
 
     func listDirectories(at path: String?) async throws -> HostDirectoryListing {
+        throw LiveHerdrConnectionError.unsupportedControlAction
+    }
+
+    func listFiles(at path: String) async throws -> HostDirectoryListing {
+        throw LiveHerdrConnectionError.unsupportedControlAction
+    }
+
+    func readFile(at path: String, maxBytes: Int = 262_144) async throws -> HostFileReadResponse {
+        throw LiveHerdrConnectionError.unsupportedControlAction
+    }
+
+    func downloadFile(at path: String) async throws -> Data {
+        throw LiveHerdrConnectionError.unsupportedControlAction
+    }
+
+    func uploadFile(data: Data, directory: String, name: String, overwrite: Bool) async throws -> HostFileUploadResponse {
+        throw LiveHerdrConnectionError.unsupportedControlAction
+    }
+
+    func fetchNotificationConfig() async throws -> HostNotificationConfig {
+        throw LiveHerdrConnectionError.unsupportedControlAction
+    }
+
+    func updateNotificationConfig(_ update: HostNotificationConfigUpdate) async throws -> HostNotificationConfig {
+        throw LiveHerdrConnectionError.unsupportedControlAction
+    }
+
+    func sendNotificationTest(title: String, body: String) async throws -> HostNotificationTestResponse {
         throw LiveHerdrConnectionError.unsupportedControlAction
     }
 

@@ -7,6 +7,7 @@ struct HostsTabView: View {
 
     @State private var showingQRScanner = false
     @State private var showingEditor = false
+    @State private var showingNotificationSettings = false
     @State private var editingProfile: HostProfile?
     @State private var pairingText = ""
 
@@ -104,6 +105,14 @@ struct HostsTabView: View {
                             .tint(PocketPalette.accent)
                         }
                         .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                    }
+
+                    Section("Agent 通知提醒") {
+                        Button {
+                            showingNotificationSettings = true
+                        } label: {
+                            Label("配置通知渠道", systemImage: "bell.badge")
+                        }
                     }
                 }
 
@@ -207,6 +216,10 @@ struct HostsTabView: View {
                     ConnectionSetupView(initialEditingProfile: editingProfile)
                         .environmentObject(inbox)
                 }
+            }
+            .sheet(isPresented: $showingNotificationSettings) {
+                HostNotificationSettingsSheet()
+                    .environmentObject(inbox)
             }
         }
     }

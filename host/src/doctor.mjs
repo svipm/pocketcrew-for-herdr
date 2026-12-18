@@ -27,7 +27,11 @@ export function probeTcpPort(host, port, timeoutMs = 1200) {
     socket.once("connect", () => finish(true));
     socket.once("timeout", () => finish(false));
     socket.once("error", () => finish(false));
-    socket.connect(Number(port), host);
+    try {
+      socket.connect(Number(port), host);
+    } catch {
+      finish(false);
+    }
   });
 }
 
@@ -77,6 +81,8 @@ export async function detectSSHHostKeyFingerprint() {
     try {
       const { stdout } = await execFileAsync("ssh-keygen", ["-lf", keyFile], {
         timeout: 3000,
+        encoding: "utf8",
+        killSignal: "SIGTERM",
         windowsHide: true,
       });
       const match = stdout.match(/(SHA256:[A-Za-z0-9+/=]+)/);
@@ -98,7 +104,7 @@ export async function ensureSSHPrivateKey(keyPath) {
     await execFileAsync(
       "ssh-keygen",
       ["-t", "ed25519", "-N", "", "-C", `pocketcrew-${os.hostname()}`, "-f", resolved],
-      { timeout: 10000, windowsHide: true }
+      { timeout: 10000, encoding: "utf8", killSignal: "SIGTERM", windowsHide: true }
     );
   }
 

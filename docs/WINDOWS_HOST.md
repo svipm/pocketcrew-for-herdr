@@ -1,6 +1,35 @@
 # Windows host setup
 
-PocketCrew connects directly to your Windows PC over LAN or Tailscale SSH. This guide covers **Herdr CLI** (Agent inbox & terminal control) and **VNC + noVNC** (optional remote computer screen over the same SSH tunnel or Tailscale HTTPS). Existing Herdr Core installations remain supported.
+PocketCrew connects directly to your Windows PC over LAN or Tailscale SSH. This guide covers the **PocketCrew Host** Node.js daemon, **Herdr CLI** (Agent inbox & terminal control), and **VNC + noVNC** (optional remote computer screen over the same SSH tunnel or Tailscale HTTPS). Existing Herdr Core installations remain supported.
+
+## 0. Install the PocketCrew Host daemon
+
+Install Node.js 20 or newer, clone or copy this repository, then run the one-click PowerShell setup from the repository root:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\setup-host-windows.ps1
+```
+
+The script runs `host/bin/pocketcrew-host.mjs init`, registers the Windows login scheduled task, runs `doctor`, and prints a pairing QR code. Scan it in PocketCrew on iPhone. To run the daemon tests locally, execute `npm test` inside `host/` (or `npm test --prefix host` from the repository root).
+
+The daemon listens on `127.0.0.1:47821` and is reached through the authenticated SSH tunnel. Its host API is protected by the pairing Bearer token. The v0.3.0 file API keeps every path inside configured workspace roots (including symlink and parent traversal checks):
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /v1/fs/list?path=<dir>&includeFiles=1` | List allowed child directories and files; omit `includeFiles` when only directories are needed. |
+| `GET /v1/fs/read?path=<file>` | Return bounded text preview metadata and content; binary files are identified without returning text. |
+| `GET /v1/fs/download?path=<file>` | Download an allowed file as an attachment, subject to the daemon's size limit. |
+| `POST /v1/fs/upload?dir=<dir>&name=<filename>&overwrite=<0|1>` | Upload a file or photo from the phone, up to 25 MB. |
+
+These endpoints require the pairing token and reject paths outside the configured roots. Upload checks the destination against the configured workspace roots, including path boundaries. If the destination already exists and `overwrite=0`, the daemon returns `409`; set `overwrite=1` to allow replacement.
+
+## Agent approval and completion notifications (parallel implementation)
+
+The host notification API is being delivered alongside v0.3.1. `GET /v1/notifications/config` reads settings, `POST /v1/notifications/config` saves settings, and `POST /v1/notifications/test` sends a test notification. Supported providers are Webhook, Bark, and ntfy. Notifications cover `needs_approval`, `completed`, and `error` events, with per-event cooldown debouncing. This host-side delivery works without Apple certificates. All endpoints use the paired host API authentication.
+
+## Tag releases
+
+Pushing a version tag starts the release workflow, which runs the host checks and iOS XCTest, then publishes an unsigned IPA and Windows/macOS host bundles: `git tag v0.3.1 && git push origin v0.3.1`. The host bundles are provided as `.tar.gz` and `.zip` and include both setup scripts and `SHA256SUMS.txt`.
 
 ## 1. Required host components (Agent & terminal control)
 

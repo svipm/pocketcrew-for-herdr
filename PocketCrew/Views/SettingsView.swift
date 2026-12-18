@@ -6,6 +6,7 @@ struct SettingsView: View {
     @EnvironmentObject private var inbox: InboxStore
 
     @State private var newQuickPrompt = ""
+    @State private var showingNotificationSettings = false
 
     private var appVersionText: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.0"
@@ -133,6 +134,19 @@ struct SettingsView: View {
                     )
                 }
 
+                Section("Agent 通知提醒") {
+                    Button {
+                        showingNotificationSettings = true
+                    } label: {
+                        Label("配置通知渠道", systemImage: "bell.badge")
+                    }
+                    if !inbox.isLive || !inbox.supportsHostCompanion {
+                        Text("连接启用 Host Companion 的电脑后即可配置。")
+                            .font(.caption)
+                            .foregroundStyle(PocketPalette.muted)
+                    }
+                }
+
                 Section("关于 PocketCrew") {
                     LabeledContent("版本", value: appVersionText)
                     LabeledContent("通信架构", value: "LAN / Tailscale SSH 直连")
@@ -141,6 +155,10 @@ struct SettingsView: View {
             }
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.large)
+            .sheet(isPresented: $showingNotificationSettings) {
+                HostNotificationSettingsSheet()
+                    .environmentObject(inbox)
+            }
         }
     }
 

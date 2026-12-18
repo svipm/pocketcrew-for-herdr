@@ -87,14 +87,32 @@ export class HerdrBridge {
   }
 
   async exec(args, timeoutMs = 15000) {
+    const timeout = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : 15000;
     if (this.runner) {
-      return await this.runner(args, timeoutMs);
+      let timer;
+      try {
+        return await Promise.race([
+          Promise.resolve().then(() => this.runner(args, timeout)),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => {
+              const timeoutError = new Error("herdr command timed out");
+              timeoutError.code = "ETIMEDOUT";
+              timeoutError.killed = true;
+              reject(timeoutError);
+            }, timeout);
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
     }
     try {
       const { stdout, stderr } = await execFileAsync(this.binary, args, {
         env: augmentedEnv(),
-        timeout: timeoutMs,
+        timeout,
         maxBuffer: 8 * 1024 * 1024,
+        encoding: "utf8",
+        killSignal: "SIGTERM",
         windowsHide: true,
       });
       return { stdout: String(stdout ?? ""), stderr: String(stderr ?? "") };

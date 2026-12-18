@@ -1,10 +1,25 @@
 import crypto from "node:crypto";
 import http from "node:http";
-import { HOST_VERSION } from "./config.mjs";
+import path from "node:path";
+import { HOST_VERSION, getStateDir } from "./config.mjs";
 import { runHostDiagnostics } from "./doctor.mjs";
-import { getGitStatusAndDiff, listDirectories, readHostClipboard, writeHostClipboard } from "./fs-git.mjs";
+import {
+  getGitStatusAndDiff,
+  listDirectories,
+  readFileForDownload,
+  readFilePreview,
+  readHostClipboard,
+  FILE_UPLOAD_MAX_BYTES,
+  writeUploadedFile,
+  writeHostClipboard,
+} from "./fs-git.mjs";
+import { NotificationEngine, NOTIFICATION_EVENTS } from "./notifier.mjs";
 import { HerdrBridge } from "./herdr.mjs";
 import { acceptWebSocketUpgrade } from "./ws.mjs";
+
+const MAX_JSON_BODY_BYTES = 1024 * 1024;
+const WS_HEARTBEAT_INTERVAL_MS = 20_000;
+const WS_PONG_TIMEOUT_MS = 45_000;
 
 function constantTimeTokenEqual(a, b) {
   const bufA = Buffer.from(String(a || ""), "utf8");
@@ -14,7 +29,12 @@ function constantTimeTokenEqual(a, b) {
 }
 
 function sendJSON(res, statusCode, payload) {
+  if (res.destroyed) return;
   const body = JSON.stringify(payload);
+  if (res.headersSent) {
+    res.end();
+    return;
+  }
   res.writeHead(statusCode, {
     "Content-Type": "application/json; charset=utf-8",
     "Content-Length": Buffer.byteLength(body),
@@ -23,7 +43,14 @@ function sendJSON(res, statusCode, payload) {
   res.end(body);
 }
 
-async function readJSONBody(req, maxBytes = 1024 * 1024) {
+async function readJSONBody(req, maxBytes = MAX_JSON_BODY_BYTES) {
+  const declaredLength = Number(req.headers["content-length"]);
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    const err = new Error("Request body too large");
+    err.statusCode = 413;
+    err.code = "REQUEST_BODY_TOO_LARGE";
+    throw err;
+  }
   const chunks = [];
   let total = 0;
   for await (const chunk of req) {
@@ -31,24 +58,35 @@ async function readJSONBody(req, maxBytes = 1024 * 1024) {
     if (total > maxBytes) {
       const err = new Error("Request body too large");
       err.statusCode = 413;
+      err.code = "REQUEST_BODY_TOO_LARGE";
       throw err;
     }
     chunks.push(chunk);
   }
   const raw = Buffer.concat(chunks).toString("utf8").trim();
   if (!raw) return {};
+  let parsed;
   try {
-    return JSON.parse(raw);
+    parsed = JSON.parse(raw);
   } catch {
     const err = new Error("Invalid JSON request body");
     err.statusCode = 400;
+    err.code = "INVALID_JSON";
     throw err;
   }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    const err = new Error("JSON request body must be an object");
+    err.statusCode = 400;
+    err.code = "INVALID_JSON_BODY";
+    throw err;
+  }
+  return parsed;
 }
 
 export class PocketCrewHostServer {
   constructor(config, options = {}) {
     this.config = config;
+    this.notifier = options.notifier || new NotificationEngine(options.stateDir || getStateDir());
     this.herdr = options.herdr || new HerdrBridge({ herdrCommand: config.herdrCommand });
     this.clients = new Set();
     this.lastSnapshot = null;
@@ -57,15 +95,21 @@ export class PocketCrewHostServer {
     this.pollTimer = null;
     this.panePollTimer = null;
     this.heartbeatTimer = null;
+    this.pendingTimers = new Set();
+    this.stopping = false;
     this.isPollingSnapshot = false;
     this.isPollingPanes = false;
 
     this.server = http.createServer((req, res) => {
       this._handleHttp(req, res).catch((err) => {
-        const status = err?.statusCode || 500;
+        if (res.destroyed || res.writableEnded) return;
+        const status = Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode <= 599
+          ? err.statusCode
+          : 500;
+        const publicError = status >= 400 && status < 500;
         sendJSON(res, status, {
-          error: err?.message || "Internal host error",
-          code: err?.code || "HOST_ERROR",
+          error: publicError ? err?.message || "Request failed" : "Internal host error",
+          code: publicError ? err?.code || "REQUEST_ERROR" : "HOST_ERROR",
         });
       });
     });
@@ -131,6 +175,26 @@ export class PocketCrewHostServer {
         uptimeSeconds: Math.floor(process.uptime()),
         connectedClients: this.clients.size,
       });
+      return;
+    }
+
+    if (method === "GET" && pathname === "/v1/notifications/config") {
+      sendJSON(res, 200, this.notifier.publicConfig());
+      return;
+    }
+    if (method === "POST" && pathname === "/v1/notifications/config") {
+      const body = await readJSONBody(req);
+      sendJSON(res, 200, this.notifier.update(body));
+      return;
+    }
+    if (method === "POST" && pathname === "/v1/notifications/test") {
+      const body = await readJSONBody(req);
+      const result = await this.notifier.send({ title: typeof body.title === "string" ? body.title : "PocketCrew test notification", body: typeof body.body === "string" ? body.body : "This is a test notification from PocketCrew.", event: "test" });
+      if (!this.notifier.config.endpointUrl) {
+        sendJSON(res, 400, { error: result.message, code: "NOTIFICATION_ENDPOINT_REQUIRED" });
+        return;
+      }
+      sendJSON(res, 200, result);
       return;
     }
 
@@ -222,8 +286,70 @@ export class PocketCrewHostServer {
 
     if (method === "GET" && pathname === "/v1/fs/list") {
       const requested = url.searchParams.get("path") || "";
-      const listing = listDirectories(requested, this._effectiveAllowedRoots());
+      const includeFiles = ["1", "true"].includes((url.searchParams.get("includeFiles") || "").toLowerCase());
+      const listing = listDirectories(requested, this._effectiveAllowedRoots(), { includeFiles });
       sendJSON(res, 200, listing);
+      return;
+    }
+
+    if (method === "GET" && pathname === "/v1/fs/read") {
+      const requested = url.searchParams.get("path") || "";
+      if (!requested.trim()) {
+        sendJSON(res, 400, { error: "Missing path parameter", code: "MISSING_PATH" });
+        return;
+      }
+      const preview = await readFilePreview(
+        requested,
+        this._effectiveAllowedRoots(),
+        url.searchParams.get("maxBytes")
+      );
+      sendJSON(res, 200, preview);
+      return;
+    }
+
+    if (method === "GET" && pathname === "/v1/fs/download") {
+      const requested = url.searchParams.get("path") || "";
+      if (!requested.trim()) {
+        sendJSON(res, 400, { error: "Missing path parameter", code: "MISSING_PATH" });
+        return;
+      }
+      const download = await readFileForDownload(requested, this._effectiveAllowedRoots());
+      const rawName = path.basename(download.target) || "download";
+      const filename = [...rawName]
+        .map((char) => {
+          const code = char.charCodeAt(0);
+          return code < 0x20 || code > 0x7e || char === '"' || char === "\\" ? "_" : char;
+        })
+        .join("");
+      res.writeHead(200, {
+        "Content-Type": download.mimeType,
+        "Content-Disposition": "attachment; filename=\"" + filename + "\"",
+        "Content-Length": download.data.length,
+        "Cache-Control": "no-store",
+      });
+      res.end(download.data);
+      return;
+    }
+
+    if (method === "POST" && pathname === "/v1/fs/upload") {
+      const name = url.searchParams.get("name");
+      const directory = url.searchParams.get("dir") || "";
+      const overwrite = ["1", "true"].includes((url.searchParams.get("overwrite") || "").toLowerCase());
+      if (name === null) { sendJSON(res, 400, { error: "Missing filename", code: "INVALID_FILENAME" }); return; }
+      const declaredLength = Number(req.headers["content-length"]);
+      if (Number.isFinite(declaredLength) && declaredLength > FILE_UPLOAD_MAX_BYTES) {
+        req.resume(); sendJSON(res, 413, { error: "File is too large to upload", code: "FILE_TOO_LARGE" }); return;
+      }
+      const chunks = []; let total = 0;
+      for await (const chunk of req) {
+        total += chunk.length;
+        if (total > FILE_UPLOAD_MAX_BYTES) {
+          req.resume(); sendJSON(res, 413, { error: "File is too large to upload", code: "FILE_TOO_LARGE" }); return;
+        }
+        chunks.push(chunk);
+      }
+      const result = await writeUploadedFile(directory, name, Buffer.concat(chunks), this._effectiveAllowedRoots(), overwrite);
+      sendJSON(res, 201, result);
       return;
     }
 
@@ -271,6 +397,7 @@ export class PocketCrewHostServer {
     const client = acceptWebSocketUpgrade(req, socket);
     if (!client) return;
 
+    client.lastPongAt = Date.now();
     this.clients.add(client);
     client.sendJSON({
       type: "hello",
@@ -305,6 +432,10 @@ export class PocketCrewHostServer {
       }
     });
 
+    client.on("pong", () => {
+      client.lastPongAt = Date.now();
+    });
+
     client.on("close", () => {
       this.clients.delete(client);
     });
@@ -313,25 +444,40 @@ export class PocketCrewHostServer {
   _broadcast(payload) {
     if (this.clients.size === 0) return;
     const serialized = JSON.stringify(payload);
-    for (const client of this.clients) {
-      client.sendText(serialized);
+    for (const client of [...this.clients]) {
+      try {
+        client.sendText(serialized);
+      } catch {
+        this.clients.delete(client);
+        client.close(1011, "Broadcast failed");
+      }
     }
   }
 
+  _schedule(callback, delayMs) {
+    if (this.stopping) return null;
+    const timer = setTimeout(() => {
+      this.pendingTimers.delete(timer);
+      if (!this.stopping) callback();
+    }, delayMs);
+    this.pendingTimers.add(timer);
+    return timer;
+  }
+
   _triggerSnapshotBroadcast() {
-    setTimeout(() => {
+    this._schedule(() => {
       this._pollSnapshot(true);
     }, 150);
   }
 
   _triggerPaneBroadcast(paneId, force = false) {
-    setTimeout(() => {
+    this._schedule(() => {
       this._pollPane(paneId, force);
     }, 120);
   }
 
   async _pollSnapshot(force = false) {
-    if (this.clients.size === 0 || this.isPollingSnapshot) return;
+    if ((this.clients.size === 0 && !this.notifier.config.enabled) || this.isPollingSnapshot) return;
     this.isPollingSnapshot = true;
     try {
       const snapshot = await this.herdr.getSnapshot();
@@ -360,6 +506,9 @@ export class PocketCrewHostServer {
               to: agent.state,
               summary: agent.summary,
             });
+            if (NOTIFICATION_EVENTS.includes(agent.state)) {
+              void this.notifier.notifyTransition(agent.sessionId || agent.paneId, agent.state, agent).catch(() => {});
+            }
           }
         }
       }
@@ -434,10 +583,21 @@ export class PocketCrewHostServer {
       this._pollSubscribedPanes();
     }, panePollMs);
     this.heartbeatTimer = setInterval(() => {
-      for (const client of this.clients) {
-        client.ping();
+      const now = Date.now();
+      for (const client of [...this.clients]) {
+        if (now - (client.lastPongAt || 0) > WS_PONG_TIMEOUT_MS) {
+          client.close(1001, "Heartbeat timeout");
+          this.clients.delete(client);
+          continue;
+        }
+        try {
+          client.ping();
+        } catch {
+          this.clients.delete(client);
+          client.close(1011, "Heartbeat failed");
+        }
       }
-    }, 20000);
+    }, WS_HEARTBEAT_INTERVAL_MS);
 
     return this.address();
   }
@@ -451,10 +611,17 @@ export class PocketCrewHostServer {
   }
 
   async stop() {
+    if (this.stopping && !this.server.listening) return;
+    this.stopping = true;
     if (this.pollTimer) clearInterval(this.pollTimer);
     if (this.panePollTimer) clearInterval(this.panePollTimer);
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
-    for (const client of this.clients) {
+    this.pollTimer = null;
+    this.panePollTimer = null;
+    this.heartbeatTimer = null;
+    for (const timer of this.pendingTimers) clearTimeout(timer);
+    this.pendingTimers.clear();
+    for (const client of [...this.clients]) {
       client.close(1001, "Host shutting down");
     }
     this.clients.clear();
